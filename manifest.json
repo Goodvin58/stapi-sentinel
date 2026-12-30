@@ -1,0 +1,12 @@
+{
+  "display_name": "ST-API Sentinel",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "ST-API Audit",
+  "version": "1.0.0",
+  "homePage": "",
+  "auto_update": false
+}
