@@ -1,12 +1,13 @@
 {
   "display_name": "ST-API Sentinel",
   "loading_order": 100,
+  "generate_interceptor": "stapiSentinelInterceptGeneration",
   "requires": [],
   "optional": [],
   "js": "index.js",
   "css": "style.css",
   "author": "ST-API Audit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "homePage": "",
   "auto_update": false
 }
