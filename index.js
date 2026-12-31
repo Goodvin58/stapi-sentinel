@@ -2,17 +2,27 @@
     'use strict';
 
     const MODULE_NAME = 'stapiSentinel';
-    const VERSION = '1.1.0';
+    const VERSION = '1.2.0';
     const LOCAL_KEY_STORAGE = 'stapi_sentinel_api_key_v1';
     const DEFAULT_QUOTA_PER_UNIT = 500000;
 
+    const DEFAULT_GUARD = {
+        enabled: true,
+        noImgMode: 'strip',       // 'strip' | 'abort' | 'off'
+        contextMode: 'warn',      // 'warn' | 'abort' | 'off'
+        blacklistMode: 'warn',    // 'warn' | 'abort' | 'off'
+        burnedPoolMode: 'warn',   // 'warn' | 'abort' | 'off'
+        fake200Catcher: true,
+        autoFallback: false,
+        fallbackProfile: '24x7 Gemini 4 Hydrogen',
+    };
+
     const DEFAULT_SETTINGS = {
         gatewayUrl: 'https://stapi.pw',
-        uptimeHost: 'https://status.stapi.pw',
-        uptimeSlug: 'model',
-        corsMode: 'auto', // 'auto' | 'direct' | 'proxy'
+        corsMode: 'auto',
         rememberKeyLocal: false,
         maxBudgetUsd: 25,
+        guard: structuredClone(DEFAULT_GUARD),
         lastCatalogSnapshot: null,
         lastBalanceSample: null,
         lastStatusReport: null,
@@ -20,8 +30,6 @@
     };
 
     const QUICK_PICK_MODELS = [
-        'kimi-k3.1-pro',
-        'kimi-k3.1-pro-highspeed',
         'gemini-4-hydrogen-Uncut',
         'gemini-4-neon-Uncut',
         'gemini-4-argon-Uncut',
@@ -32,6 +40,8 @@
         'minimax-m3',
         'glm-5.2',
         'deepseek-v4-1-flash-1214',
+        'kimi-k3.1-pro',
+        'kimi-k3.1-pro-highspeed',
     ];
 
     const TIMELINE_ANCHORS = [
@@ -56,24 +66,23 @@
         '2026_10_nobel_bdo': 'Anne Carson (2026 Nobel Prize in Literature, Oct 8, 2026); Harry Kane (2026 Ballon d\'Or, Oct 26, 2026)',
     };
 
-    // Known stapi.pw audit metadata (updated Dec 31, 2026)
     const MODEL_ADVISORY = {
-        'gemini-4-neon-Uncut':      { tier: '24/7',    price: 2.0,    family: 'google143', noImg: false, maxCtx: 80000,  note: '24/7 + Vision, кэш 97%, март 2026' },
-        'gemini-4-hydrogen-Uncut':  { tier: '24/7',    price: 1.5,    family: 'google143', noImg: false, maxCtx: 64000,  note: '24/7 быстрая (55k+ OK), март 2026' },
-        'gemini-4-argon-Uncut':     { tier: 'pool85',  price: 3.0,    family: 'google143', noImg: false, maxCtx: 32000,  note: 'Утро ($85-пул до ~14:30 Киев)' },
-        'gpt-6-luna':               { tier: '24/7',    price: 1.0,    family: 'openai110', noImg: false, maxCtx: 64000,  note: '24/7 OpenAI, кэш, честный 429=$0' },
-        'gpt-6.2-astra':            { tier: '24/7',    price: 7.0,    family: 'openaiStrict', noImg: false, maxCtx: 64000, note: '24/7 OpenAI, строгие сэмплеры' },
-        'gpt-6.2-sol':              { tier: '24/7',    price: 7.0,    family: 'openaiStrict', noImg: false, maxCtx: 64000, note: '24/7 OpenAI, строгие сэмплеры' },
-        'gpt-6.3-astra':            { tier: '24/7',    price: 7.0,    family: 'openaiStrict', noImg: false, maxCtx: 64000, note: '24/7 OpenAI, строгие сэмплеры' },
-        'claude-opus-5-6-Uncut':    { tier: 'claude',  price: 4.0,    family: 'claude151', noImg: true,  maxCtx: 180000, note: '#151/#156, кэш, БЕЗ КАРТИНОК, <=180k' },
-        'claude-fable-5-2-Uncut':   { tier: 'claude',  price: 7.0,    family: 'claude151', noImg: true,  maxCtx: 180000, note: '#151, 138k+ OK, БЕЗ КАРТИНОК' },
-        'claude-sonnet-5-6-Uncut':  { tier: 'pool100', price: 2.0,    family: 'claude151', noImg: true,  maxCtx: 64000,  note: '#155, 100M-пул, июль-сен 2026' },
-        'minimax-m3':               { tier: 'pool100', price: 1.0,    family: 'proxy117',  noImg: true,  maxCtx: 32000,  note: 'Утро (100M-пул), БЕЗ КАРТИНОК, out<=4096' },
-        'glm-5.2':                  { tier: 'pool100', price: 1.0,    family: 'proxy117',  noImg: true,  maxCtx: 32000,  note: 'Утро (100M-пул), БЕЗ КАРТИНОК' },
-        'deepseek-v4-1-flash-1214': { tier: '24/7',    price: 0.0001, family: 'proxy50',   noImg: true,  maxCtx: 40000,  note: '24/7 $0.0001 для Agents/Mewmory, <=40k' },
-        'deepseek-v4-flash':        { tier: '24/7',    price: 1.0,    family: 'proxy50',   noImg: true,  maxCtx: 32000,  note: '#50 fp_ollama, БЕЗ КАРТИНОК' },
-        'kimi-k3.1-pro':            { tier: 'pool85',  price: 1.5,    family: 'proxy117',  noImg: false, maxCtx: 64000,  note: 'Проверка после сброса 168h-бана' },
-        'kimi-k3.1-pro-highspeed':  { tier: 'pool85',  price: 3.0,    family: 'proxy117',  noImg: false, maxCtx: 64000,  note: 'Проверка после сброса 168h-бана' },
+        'gemini-4-neon-Uncut':      { tier: '24/7',    price: 2.0,    family: 'google143',    noImg: false, maxCtx: 80000,  note: '24/7 + Vision, кэш 97%, март 2026' },
+        'gemini-4-hydrogen-Uncut':  { tier: '24/7',    price: 1.5,    family: 'google143',    noImg: false, maxCtx: 64000,  note: '24/7 + Vision+Tools OK, 55k+ OK, март 2026' },
+        'gemini-4-argon-Uncut':     { tier: 'pool85',  price: 3.0,    family: 'google143',    noImg: false, maxCtx: 32000,  note: 'Утро ($85-пул до ~14:30 Киев)' },
+        'gpt-6-luna':               { tier: '24/7',    price: 1.0,    family: 'openai110',    noImg: false, maxCtx: 64000,  note: '24/7 OpenAI, кэш, честный 429=$0' },
+        'gpt-6.2-astra':            { tier: '24/7',    price: 7.0,    family: 'openaiStrict', noImg: false, maxCtx: 64000,  note: '24/7 OpenAI, строгие сэмплеры' },
+        'gpt-6.2-sol':              { tier: '24/7',    price: 7.0,    family: 'openaiStrict', noImg: false, maxCtx: 64000,  note: '24/7 OpenAI, строгие сэмплеры' },
+        'gpt-6.3-astra':            { tier: '24/7',    price: 7.0,    family: 'openaiStrict', noImg: false, maxCtx: 64000,  note: '24/7 OpenAI, строгие сэмплеры' },
+        'claude-opus-5-6-Uncut':    { tier: 'claude',  price: 4.0,    family: 'claude151',    noImg: true,  maxCtx: 180000, note: '#151/#156, кэш, БЕЗ КАРТИНОК, <=180k' },
+        'claude-fable-5-2-Uncut':   { tier: 'claude',  price: 7.0,    family: 'claude151',    noImg: true,  maxCtx: 180000, note: '#151, 138k+ OK, БЕЗ КАРТИНОК' },
+        'claude-sonnet-5-6-Uncut':  { tier: 'pool100', price: 2.0,    family: 'claude151',    noImg: true,  maxCtx: 64000,  note: '#155, 100M-пул, июль-сен 2026' },
+        'minimax-m3':               { tier: 'pool100', price: 1.0,    family: 'proxy117',     noImg: true,  maxCtx: 32000,  note: 'Утро (100M-пул), БЕЗ КАРТИНОК, out<=4096' },
+        'glm-5.2':                  { tier: 'pool100', price: 1.0,    family: 'proxy117',     noImg: true,  maxCtx: 32000,  note: 'Утро (100M-пул), БЕЗ КАРТИНОК' },
+        'deepseek-v4-1-flash-1214': { tier: '24/7',    price: 0.0001, family: 'proxy50',      noImg: true,  maxCtx: 40000,  note: '24/7 $0.0001 для Agents/Mewmory, <=40k' },
+        'deepseek-v4-flash':        { tier: '24/7',    price: 1.0,    family: 'proxy50',      noImg: true,  maxCtx: 32000,  note: '#50 fp_ollama, БЕЗ КАРТИНОК' },
+        'kimi-k3.1-pro':            { tier: 'dead0',   price: 1.5,    family: 'proxy117',     noImg: false, maxCtx: 64000,  note: 'Сторожка $0: 503 нет канала (31 дек)' },
+        'kimi-k3.1-pro-highspeed':  { tier: 'dead0',   price: 3.0,    family: 'proxy117',     noImg: false, maxCtx: 64000,  note: 'Сторожка $0' },
         // Blacklist warnings
         'glm-5.4':                  { tier: 'blacklist', note: 'Чёрный список: BlazeAPI free/glm-5.3 + гаг-промпт' },
         'kimi-k3':                  { tier: 'blacklist', note: 'Чёрный список: BlazeAPI free/kimi-k3 + гаг-промпт' },
@@ -96,6 +105,10 @@
     let sessionProbes = [];
     let sessionSpentUsd = 0;
     let claimedReqIds = new Set();
+    let guardEvents = [];
+    let runtimePoolDead = { pool85: false, pool100: false, dayKey: '' };
+    let autoFallbackInFlight = false;
+    let fallbackHideTimer = null;
 
     function getCtx() {
         return window.SillyTavern?.getContext?.() || null;
@@ -103,23 +116,25 @@
 
     function getSettings() {
         const ctx = getCtx();
-        if (!ctx) return { ...DEFAULT_SETTINGS };
+        if (!ctx) return structuredClone(DEFAULT_SETTINGS);
         ctx.extensionSettings = ctx.extensionSettings || {};
         if (!ctx.extensionSettings[MODULE_NAME]) {
             ctx.extensionSettings[MODULE_NAME] = structuredClone(DEFAULT_SETTINGS);
         }
         const s = ctx.extensionSettings[MODULE_NAME];
         for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
-            if (s[k] === undefined) s[k] = v;
+            if (s[k] === undefined) s[k] = structuredClone(v);
+        }
+        if (!s.guard || typeof s.guard !== 'object') s.guard = structuredClone(DEFAULT_GUARD);
+        for (const [gk, gv] of Object.entries(DEFAULT_GUARD)) {
+            if (s.guard[gk] === undefined) s.guard[gk] = gv;
         }
         return s;
     }
 
     function saveSettings() {
         const ctx = getCtx();
-        if (ctx && typeof ctx.saveSettingsDebounced === 'function') {
-            ctx.saveSettingsDebounced();
-        }
+        if (ctx && typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
     }
 
     function loadApiKey() {
@@ -128,10 +143,7 @@
         if (s.rememberKeyLocal) {
             try {
                 const saved = localStorage.getItem(LOCAL_KEY_STORAGE) || '';
-                if (saved) {
-                    sessionApiKey = saved.trim();
-                    return sessionApiKey;
-                }
+                if (saved) { sessionApiKey = saved.trim(); return sessionApiKey; }
             } catch (_) { /* ignore */ }
         }
         return '';
@@ -166,6 +178,47 @@
         }
     }
 
+    function logGuardEvent(level, title, detail) {
+        const entry = {
+            ts: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+            level, // 'ok' | 'warn' | 'err'
+            title,
+            detail,
+        };
+        guardEvents.unshift(entry);
+        if (guardEvents.length > 30) guardEvents.length = 30;
+        if (activeTab === 'guard') renderGuardTab();
+    }
+
+    function utcDayKey() {
+        return new Date().toISOString().slice(0, 10);
+    }
+
+    function ensurePoolDayFresh() {
+        const dk = utcDayKey();
+        if (runtimePoolDead.dayKey !== dk) {
+            runtimePoolDead = { pool85: false, pool100: false, dayKey: dk };
+        }
+    }
+
+    function getActiveConnectionInfo() {
+        const ctx = getCtx();
+        const cm = ctx?.extensionSettings?.connectionManager || {};
+        const profiles = Array.isArray(cm.profiles) ? cm.profiles : [];
+        const prof = profiles.find((p) => p.id === cm.selectedProfile) || null;
+        const model = String(prof?.model || ctx?.chatCompletionSettings?.custom_model || '').trim();
+        const apiUrl = String(prof?.['api-url'] || ctx?.chatCompletionSettings?.custom_url || '').trim();
+        const isStapi = !apiUrl || apiUrl.toLowerCase().includes('stapi');
+        return { profile: prof, model, apiUrl, isStapi };
+    }
+
+    function isNoImgModel(model) {
+        if (!model) return false;
+        const adv = MODEL_ADVISORY[model];
+        if (adv && typeof adv.noImg === 'boolean') return adv.noImg;
+        return /^(claude-|minimax-|glm-|deepseek-)/i.test(model);
+    }
+
     function sanitizeObj(obj, secretKey) {
         const skRegex = /sk-[A-Za-z0-9_-]{16,}/g;
         const quoted = secretKey ? encodeURIComponent(secretKey) : '';
@@ -181,9 +234,7 @@
         if (Array.isArray(obj)) return obj.map((x) => sanitizeObj(x, secretKey));
         if (obj && typeof obj === 'object') {
             const res = {};
-            for (const [k, v] of Object.entries(obj)) {
-                res[cleanStr(String(k))] = sanitizeObj(v, secretKey);
-            }
+            for (const [k, v] of Object.entries(obj)) res[cleanStr(String(k))] = sanitizeObj(v, secretKey);
             return res;
         }
         return obj;
@@ -202,6 +253,268 @@
     function formatFrt(ms) {
         if (typeof ms !== 'number' || ms <= 0) return 'non-stream';
         return `${Math.round(ms)}ms`;
+    }
+
+    // ==================== ACTIVE HOST GUARD HOOKS ====================
+
+    function chatHasInlineImages(chatArr) {
+        if (!Array.isArray(chatArr)) return false;
+        for (const m of chatArr) {
+            if (!m) continue;
+            if (m.extra?.image) return true;
+            if (Array.isArray(m.extra?.media) && m.extra.media.some((x) => x?.type === 'image' || String(x?.url || '').startsWith('data:image/'))) return true;
+            if (typeof m.mes === 'string' && m.mes.includes('data:image/')) return true;
+            if (Array.isArray(m.content) && m.content.some((p) => p?.type === 'image_url' || p?.type === 'image')) return true;
+        }
+        return false;
+    }
+
+    function estimateTokensFromPromptMessages(msgs) {
+        if (!Array.isArray(msgs)) return 0;
+        let chars = 0;
+        for (const m of msgs) {
+            if (!m) continue;
+            if (typeof m.content === 'string') chars += m.content.length;
+            else if (Array.isArray(m.content)) {
+                for (const p of m.content) {
+                    if (typeof p?.text === 'string') chars += p.text.length;
+                    else if (p?.type === 'image_url' || p?.type === 'image') chars += 1200;
+                }
+            } else if (typeof m.mes === 'string') {
+                chars += m.mes.length;
+            }
+        }
+        return Math.round(chars / 3.4);
+    }
+
+    // 1. Pre-Flight Interceptor (runs BEFORE generation / HTTP call!)
+    globalThis.stapiSentinelInterceptGeneration = async function (chat, contextSize, abort, type) {
+        try {
+            if (type === 'quiet') return; // Never block quiet background helpers
+            const s = getSettings();
+            const g = s.guard;
+            if (!g?.enabled) return;
+
+            const { model, isStapi } = getActiveConnectionInfo();
+            if (!isStapi || !model) return;
+
+            const adv = MODEL_ADVISORY[model] || null;
+
+            // Blacklist check
+            if (g.blacklistMode !== 'off' && adv?.tier === 'blacklist') {
+                const msg = `${model}: ${adv.note}`;
+                if (g.blacklistMode === 'abort') {
+                    abort(true);
+                    logGuardEvent('err', `БЛОК (Чёрный список): ${model}`, adv.note);
+                    toast(`🛡️ Отменено! ${msg}`, 'error');
+                    return;
+                }
+                logGuardEvent('warn', `Внимание (Чёрный список): ${model}`, adv.note);
+                toast(`⚠️ ${msg}`, 'warning');
+            }
+
+            // Burned pool check ($85 / 100M)
+            ensurePoolDayFresh();
+            if (g.burnedPoolMode !== 'off') {
+                const lastPools = (window.__stapiSentinelLastFullReport || s.lastStatusReport)?.status_snapshot?.pools;
+                const is85Dead = POOL85_MODELS.has(model) && (runtimePoolDead.pool85 || lastPools?.pool85?.state === 'dead');
+                const is100Dead = POOL100_MODELS.has(model) && (runtimePoolDead.pool100 || lastPools?.pool100?.state === 'dead');
+                if (is85Dead || is100Dead) {
+                    const poolName = is85Dead ? '$85-пул' : '100M-пул';
+                    const reason = `${poolName} сегодня уже давал сбой — высокий риск платного фейк-200!`;
+                    if (g.burnedPoolMode === 'abort') {
+                        abort(true);
+                        logGuardEvent('err', `БЛОК (${poolName}): ${model}`, reason);
+                        toast(`🛡️ Отменено! ${model}: ${reason}`, 'error');
+                        return;
+                    }
+                    logGuardEvent('warn', `Риск (${poolName}): ${model}`, reason);
+                    toast(`⚠️ ${model}: ${reason}`, 'warning');
+                }
+            }
+
+            // NO IMG abort mode (strip mode runs in CHAT_COMPLETION_PROMPT_READY below)
+            if (g.noImgMode === 'abort' && isNoImgModel(model) && chatHasInlineImages(chat)) {
+                abort(true);
+                const reason = `В чате есть картинки, а ${model} бьёт платный 403! Переключитесь на Normal / Hydrogen или включите режим «Вырезать картинки».`;
+                logGuardEvent('err', `БЛОК (NO IMG): ${model}`, reason);
+                toast(`🛡️ Отменено! ${reason}`, 'error');
+                return;
+            }
+
+            // Rough pre-flight context check if contextSize is huge
+            if (g.contextMode !== 'off' && adv?.maxCtx) {
+                const estTok = estimateTokensFromPromptMessages(chat);
+                const effectiveTok = Math.min(estTok, Number(contextSize) || estTok);
+                if (effectiveTok > adv.maxCtx * 1.05) {
+                    const reason = `Оценка контекста ~${Math.round(effectiveTok / 1000)}k > лимита ${Math.round(adv.maxCtx / 1000)}k для ${model}.`;
+                    if (g.contextMode === 'abort') {
+                        abort(true);
+                        logGuardEvent('err', `БЛОК (Контекст): ${model}`, reason);
+                        toast(`🛡️ Отменено! ${reason}`, 'error');
+                        return;
+                    }
+                    logGuardEvent('warn', `Контекст > лимита: ${model}`, reason);
+                    toast(`⚠️ ${reason}`, 'warning');
+                }
+            }
+        } catch (err) {
+            console.warn('[ST-API Sentinel] Interceptor error (ignored safely):', err);
+        }
+    };
+
+    // 2. Prompt Ready Hook (silent inline-image stripping + exact prompt size check)
+    function handlePromptReady(eventData) {
+        try {
+            if (!eventData || eventData.dryRun || !Array.isArray(eventData.chat)) return;
+            const s = getSettings();
+            const g = s.guard;
+            if (!g?.enabled) return;
+
+            const { model, isStapi } = getActiveConnectionInfo();
+            if (!isStapi || !model) return;
+
+            // Silent inline image strip for NO-IMG models (#151, #156, #117, #50)
+            if (g.noImgMode === 'strip' && isNoImgModel(model)) {
+                let stripped = 0;
+                for (const m of eventData.chat) {
+                    if (!m || !Array.isArray(m.content)) continue;
+                    const kept = [];
+                    for (const part of m.content) {
+                        if (part?.type === 'image_url' || part?.type === 'image') {
+                            stripped++;
+                        } else {
+                            kept.push(part);
+                        }
+                    }
+                    if (kept.length !== m.content.length) {
+                        if (kept.length === 0) {
+                            kept.push({ type: 'text', text: '[Inline image stripped for NO-IMG model by ST-API Sentinel]' });
+                        }
+                        m.content = kept;
+                    }
+                }
+                if (stripped > 0) {
+                    const detail = `Вырезано ${stripped} inline-картинок перед отправкой в ${model} (спасено от 403 fake-200).`;
+                    logGuardEvent('ok', `NO-IMG Strip (${model})`, detail);
+                    toast(`🛡️ ${detail}`, 'info');
+                }
+            }
+
+            // Context warning on actual assembled prompt
+            const adv = MODEL_ADVISORY[model];
+            if (g.contextMode === 'warn' && adv?.maxCtx) {
+                const estTok = estimateTokensFromPromptMessages(eventData.chat);
+                if (estTok > adv.maxCtx * 1.08) {
+                    const detail = `Собранный промпт ~${Math.round(estTok / 1000)}k > рекомендованных ${Math.round(adv.maxCtx / 1000)}k для ${model}.`;
+                    logGuardEvent('warn', `Большой промпт (${model})`, detail);
+                    toast(`⚠️ ${detail}`, 'warning');
+                }
+            }
+        } catch (err) {
+            console.warn('[ST-API Sentinel] Prompt hook error:', err);
+        }
+    }
+
+    // 3. Live Fake-200 / Empty-200 Catcher + Fallback Banner
+    function showFallbackBanner(title, detail, fallbackName) {
+        const bar = document.getElementById('stapi-fallback-bar');
+        if (!bar) return;
+        const titleEl = document.getElementById('stapi-fb-title');
+        const detailEl = document.getElementById('stapi-fb-detail');
+        const retryBtn = document.getElementById('stapi-fb-retry');
+        if (titleEl) titleEl.textContent = title;
+        if (detailEl) detailEl.textContent = detail;
+        if (retryBtn) retryBtn.textContent = `🔄 На «${fallbackName}»`;
+        bar.classList.add('open');
+        clearTimeout(fallbackHideTimer);
+        fallbackHideTimer = setTimeout(() => bar.classList.remove('open'), 35000);
+    }
+
+    function hideFallbackBanner() {
+        const bar = document.getElementById('stapi-fallback-bar');
+        if (bar) bar.classList.remove('open');
+        clearTimeout(fallbackHideTimer);
+    }
+
+    async function executeFallbackAction(regenerate) {
+        hideFallbackBanner();
+        const ctx = getCtx();
+        if (!ctx?.executeSlashCommandsWithOptions) {
+            toast('Недоступна команда переключения в этой сборке', 'error');
+            return;
+        }
+        const fbName = String(getSettings().guard?.fallbackProfile || 'Normal').trim();
+        try {
+            if (regenerate) {
+                autoFallbackInFlight = true;
+                await ctx.executeSlashCommandsWithOptions(`/del 1 | /profile ${fbName} | /trigger`);
+                logGuardEvent('ok', `Fallback → ${fbName}`, 'Удалён сбойный ответ, переключено на резерв и запущена перегенерация.');
+                toast(`🔄 Переключено на «${fbName}», перегенерирую...`, 'info');
+            } else {
+                await ctx.executeSlashCommandsWithOptions('/del 1');
+                logGuardEvent('ok', 'Сбой удалён', 'Мусорное сообщение удалено из истории чата.');
+                toast('🗑️ Сбойный ответ удалён из чата', 'info');
+            }
+        } catch (err) {
+            toast(`Ошибка Fallback: ${err?.message || err}`, 'error');
+        } finally {
+            setTimeout(() => { autoFallbackInFlight = false; }, 10000);
+        }
+    }
+
+    async function handleMessageReceived(messageId) {
+        try {
+            const s = getSettings();
+            const g = s.guard;
+            if (!g?.enabled || !g?.fake200Catcher) return;
+
+            const ctx = getCtx();
+            const chat = ctx?.chat;
+            if (!Array.isArray(chat)) return;
+            const msg = typeof messageId === 'number' ? chat[messageId] : chat[chat.length - 1];
+            if (!msg || msg.is_user || msg.is_system) return;
+
+            const { model, isStapi } = getActiveConnectionInfo();
+            if (!isStapi) return;
+
+            const txt = String(msg.mes || '');
+            const low = txt.toLowerCase();
+            let issue = null;
+
+            if (low.includes('<!-- oai-proxy-error -->')) {
+                if (low.includes('images are not permitted')) issue = { code: 'PROXY_ERR_NO_IMAGES', detail: 'Прокси отклонил картинки (фейк-200 403).' };
+                else if (low.includes('quota') || low.includes('limit') || low.includes('429')) issue = { code: 'PROXY_ERR_POOL_429', detail: 'Лимит/квота апстрима (фейк-200 429).' };
+                else issue = { code: 'PROXY_ERR_FAKE_200', detail: 'Поймана ошибка oai-reverse-proxy под видом HTTP 200.' };
+            } else if (low.includes('[all providers failed')) {
+                issue = { code: 'FP_PROXY_FAKE_200', detail: 'Сбой агрегатора fp_proxy под видом HTTP 200.' };
+            } else if (low.includes('served by blazeapi') || low.includes('blazeapi')) {
+                issue = { code: 'BLAZEAPI_LEAK', detail: 'Утечка гаг-промпта BlazeAPI (бесплатная подмена!).' };
+            } else if (txt.trim() === '') {
+                issue = { code: 'EMPTY_200_ZERO_OUT', detail: 'Модель вернула пустой ответ (0 символов).' };
+            }
+
+            if (!issue) return;
+
+            // Mark pool dead in runtime memory if applicable
+            ensurePoolDayFresh();
+            if (issue.code !== 'PROXY_ERR_NO_IMAGES' && issue.code !== 'BLAZEAPI_LEAK') {
+                if (POOL85_MODELS.has(model)) runtimePoolDead.pool85 = true;
+                if (POOL100_MODELS.has(model)) runtimePoolDead.pool100 = true;
+            }
+
+            logGuardEvent('err', `${issue.code} (${model || 'unknown'})`, issue.detail);
+
+            const fbName = String(g.fallbackProfile || 'Normal').trim();
+            if (g.autoFallback && !autoFallbackInFlight && fbName) {
+                toast(`🛡️ Пойман ${issue.code} — авто-переключение на «${fbName}»!`, 'warning');
+                await executeFallbackAction(true);
+            } else {
+                showFallbackBanner(`🛡️ Пойман сбой: ${issue.code} (${model || 'stapi'})`, issue.detail, fbName);
+            }
+        } catch (err) {
+            console.warn('[ST-API Sentinel] MESSAGE_RECEIVED handler error:', err);
+        }
     }
 
     // ==================== HTTP & SSE TRANSPORT ====================
@@ -228,37 +541,18 @@
                         Object.assign(hdrs, ctx.getRequestHeaders());
                     }
                 }
-                const resp = await fetch(target, {
-                    method,
-                    headers: hdrs,
-                    body,
-                    signal: ctrl.signal,
-                    cache: 'no-store',
-                });
+                const resp = await fetch(target, { method, headers: hdrs, body, signal: ctrl.signal, cache: 'no-store' });
                 const elapsedMs = Math.round(performance.now() - t0);
                 const text = await resp.text();
                 let data = text;
                 try { data = JSON.parse(text); } catch (_) { /* keep text */ }
                 const respHeaders = {};
                 resp.headers.forEach((v, k) => { respHeaders[k.toLowerCase()] = v; });
-                return {
-                    ok: resp.ok,
-                    status: resp.status,
-                    elapsed_ms: elapsedMs,
-                    via: viaProxy ? 'proxy' : 'direct',
-                    headers: respHeaders,
-                    data,
-                    error: resp.ok ? null : `HTTP ${resp.status}`,
-                };
+                return { ok: resp.ok, status: resp.status, elapsed_ms: elapsedMs, via: viaProxy ? 'proxy' : 'direct', headers: respHeaders, data, error: resp.ok ? null : `HTTP ${resp.status}` };
             } catch (err) {
                 const elapsedMs = Math.round(performance.now() - t0);
                 return {
-                    ok: false,
-                    status: null,
-                    elapsed_ms: elapsedMs,
-                    via: viaProxy ? 'proxy' : 'direct',
-                    headers: {},
-                    data: null,
+                    ok: false, status: null, elapsed_ms: elapsedMs, via: viaProxy ? 'proxy' : 'direct', headers: {}, data: null,
                     error: err?.name === 'AbortError' ? `Timeout ${timeoutMs}ms` : String(err?.message || err),
                     networkOrCors: err?.name !== 'AbortError',
                 };
@@ -269,7 +563,6 @@
 
         if (mode === 'direct') return runOne(false);
         if (mode === 'proxy') return runOne(true);
-
         const directRes = await runOne(false);
         if (!directRes.networkOrCors) return directRes;
         const proxyRes = await runOne(true);
@@ -284,22 +577,14 @@
             const t0 = performance.now();
             let ttftMs = null;
             let chunks = 0;
-            const cParts = [];
-            const rParts = [];
-            const finishReasons = [];
-            const idsSeen = new Set();
-            const modelsSeen = new Set();
-            const fpsSeen = new Set();
+            const cParts = [], rParts = [], finishReasons = [];
+            const idsSeen = new Set(), modelsSeen = new Set(), fpsSeen = new Set();
             let usage = null;
 
             try {
                 const resp = await fetch(url, {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Accept: 'text/event-stream, application/json',
-                        ...headers,
-                    },
+                    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', ...headers },
                     body: JSON.stringify(bodyObj),
                     signal: ctrl.signal,
                     cache: 'no-store',
@@ -313,8 +598,7 @@
                     const elapsedMs = Math.round(performance.now() - t0);
                     let parsed = text;
                     try { parsed = JSON.parse(text); } catch (_) { /* keep text */ }
-                    let fbContent = '';
-                    let fbReason = '';
+                    let fbContent = '', fbReason = '';
                     if (resp.ok && parsed && typeof parsed === 'object') {
                         const msg = parsed.choices?.[0]?.message || {};
                         fbContent = String(msg.content || '');
@@ -325,22 +609,11 @@
                         usage = parsed.usage || null;
                     }
                     return {
-                        status: resp.status,
-                        elapsed_ms: elapsedMs,
-                        ttft_ms: resp.ok ? elapsedMs : null,
-                        headers: respHeaders,
-                        is_sse: false,
-                        chunks_count: 0,
-                        ids_seen: [...idsSeen].sort(),
-                        models_seen: [...modelsSeen].sort(),
-                        fingerprints_seen: [],
-                        finish_reasons: finishReasons,
-                        content: fbContent,
-                        reasoning_preview: fbReason.slice(0, 1000),
-                        reasoning_chars: fbReason.length,
-                        usage,
-                        raw_error_data: resp.ok ? null : parsed,
-                        error: resp.ok ? null : `HTTP ${resp.status}`,
+                        status: resp.status, elapsed_ms: elapsedMs, ttft_ms: resp.ok ? elapsedMs : null, headers: respHeaders,
+                        is_sse: false, chunks_count: 0, ids_seen: [...idsSeen].sort(), models_seen: [...modelsSeen].sort(),
+                        fingerprints_seen: [], finish_reasons: finishReasons, content: fbContent,
+                        reasoning_preview: fbReason.slice(0, 1000), reasoning_chars: fbReason.length,
+                        usage, raw_error_data: resp.ok ? null : parsed, error: resp.ok ? null : `HTTP ${resp.status}`,
                     };
                 }
 
@@ -370,9 +643,7 @@
                             const delta = ch.delta || {};
                             const cTxt = delta.content;
                             const rTxt = delta.reasoning_content || delta.reasoning || delta.thinking;
-                            if ((cTxt || rTxt) && ttftMs === null) {
-                                ttftMs = Math.round(performance.now() - t0);
-                            }
+                            if ((cTxt || rTxt) && ttftMs === null) ttftMs = Math.round(performance.now() - t0);
                             if (cTxt) cParts.push(String(cTxt));
                             if (rTxt) rParts.push(String(rTxt));
                             if (ch.finish_reason) finishReasons.push(ch.finish_reason);
@@ -383,41 +654,18 @@
                 const elapsedMs = Math.round(performance.now() - t0);
                 const fullReason = rParts.join('');
                 return {
-                    status: resp.status,
-                    elapsed_ms: elapsedMs,
-                    ttft_ms: ttftMs,
-                    headers: respHeaders,
-                    is_sse: true,
-                    chunks_count: chunks,
-                    ids_seen: [...idsSeen].sort(),
-                    models_seen: [...modelsSeen].sort(),
-                    fingerprints_seen: [...fpsSeen].sort(),
-                    finish_reasons: finishReasons,
-                    content: cParts.join(''),
-                    reasoning_preview: fullReason.slice(0, 1000),
-                    reasoning_chars: fullReason.length,
-                    usage,
-                    raw_error_data: null,
-                    error: null,
+                    status: resp.status, elapsed_ms: elapsedMs, ttft_ms: ttftMs, headers: respHeaders,
+                    is_sse: true, chunks_count: chunks, ids_seen: [...idsSeen].sort(), models_seen: [...modelsSeen].sort(),
+                    fingerprints_seen: [...fpsSeen].sort(), finish_reasons: finishReasons, content: cParts.join(''),
+                    reasoning_preview: fullReason.slice(0, 1000), reasoning_chars: fullReason.length,
+                    usage, raw_error_data: null, error: null,
                 };
             } catch (err) {
                 const elapsedMs = Math.round(performance.now() - t0);
                 return {
-                    status: null,
-                    elapsed_ms: elapsedMs,
-                    ttft_ms: null,
-                    headers: {},
-                    is_sse: false,
-                    chunks_count: 0,
-                    ids_seen: [],
-                    models_seen: [],
-                    fingerprints_seen: [],
-                    finish_reasons: [],
-                    content: '',
-                    reasoning_preview: '',
-                    reasoning_chars: 0,
-                    usage: null,
-                    raw_error_data: null,
+                    status: null, elapsed_ms: elapsedMs, ttft_ms: null, headers: {}, is_sse: false, chunks_count: 0,
+                    ids_seen: [], models_seen: [], fingerprints_seen: [], finish_reasons: [],
+                    content: '', reasoning_preview: '', reasoning_chars: 0, usage: null, raw_error_data: null,
                     error: err?.name === 'AbortError' ? `Timeout ${timeoutMs}ms` : String(err?.message || err),
                 };
             } finally {
@@ -456,8 +704,7 @@
                 map.set(model, {
                     calls: 0, spent_usd: 0, channels: new Set(), upstream_models: new Set(),
                     frts: [], use_times: [], tps: [], max_in: 0, max_out: 0,
-                    cache_hits: 0, max_cache_tok: 0,
-                    zero_out: 0, zero_out_usd: 0,
+                    cache_hits: 0, max_cache_tok: 0, zero_out: 0, zero_out_usd: 0,
                     fast_proxy_err: 0, fast_proxy_err_usd: 0,
                 });
             }
@@ -469,25 +716,18 @@
             st.use_times.push(ut);
             st.max_in = Math.max(st.max_in, pTok);
             st.max_out = Math.max(st.max_out, cTok);
-            if (cacheTok > 0) {
-                st.cache_hits++;
-                st.max_cache_tok = Math.max(st.max_cache_tok, cacheTok);
-            }
+            if (cacheTok > 0) { st.cache_hits++; st.max_cache_tok = Math.max(st.max_cache_tok, cacheTok); }
             if (frt !== null && frt > 0) st.frts.push(frt);
             if (ut > 0 && cTok > 0) st.tps.push(cTok / ut);
-
-            if (cTok === 0) {
-                st.zero_out++;
-                st.zero_out_usd += cost;
-            } else if (cTok >= 120 && cTok <= 360 && ut <= 2 && (!it?.is_stream || (frt !== null && frt > 0 && frt < 1500))) {
+            if (cTok === 0) { st.zero_out++; st.zero_out_usd += cost; }
+            else if (cTok >= 120 && cTok <= 360 && ut <= 2 && (!it?.is_stream || (frt !== null && frt > 0 && frt < 1500))) {
                 st.fast_proxy_err++;
                 st.fast_proxy_err_usd += cost;
             }
         }
 
-        const sorted = [...map.entries()].sort((a, b) => b[1].calls - a[1].calls);
         const out = {};
-        for (const [m, st] of sorted) {
+        for (const [m, st] of [...map.entries()].sort((a, b) => b[1].calls - a[1].calls)) {
             out[m] = {
                 calls: st.calls,
                 spent_usd: Number(st.spent_usd.toFixed(4)),
@@ -497,30 +737,26 @@
                 max_frt_ms: st.frts.length ? Math.round(Math.max(...st.frts)) : null,
                 avg_use_time_s: st.use_times.length ? Number((st.use_times.reduce((a, b) => a + b, 0) / st.use_times.length).toFixed(1)) : null,
                 avg_tps: st.tps.length ? Number((st.tps.reduce((a, b) => a + b, 0) / st.tps.length).toFixed(1)) : null,
-                max_in_tok: st.max_in,
-                max_out_tok: st.max_out,
-                cache_hits: st.cache_hits,
-                max_cache_tok: st.max_cache_tok,
-                zero_out_calls: st.zero_out,
-                zero_out_usd: Number(st.zero_out_usd.toFixed(4)),
-                fast_proxy_err_calls: st.fast_proxy_err,
-                fast_proxy_err_usd: Number(st.fast_proxy_err_usd.toFixed(4)),
+                max_in_tok: st.max_in, max_out_tok: st.max_out,
+                cache_hits: st.cache_hits, max_cache_tok: st.max_cache_tok,
+                zero_out_calls: st.zero_out, zero_out_usd: Number(st.zero_out_usd.toFixed(4)),
+                fast_proxy_err_calls: st.fast_proxy_err, fast_proxy_err_usd: Number(st.fast_proxy_err_usd.toFixed(4)),
             };
         }
         return { matched, byModel: out };
     }
 
     function detectPoolsSinceUtcMidnight(items) {
+        ensurePoolDayFresh();
         const now = new Date();
         const midnightUtcSec = Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000);
         const nextMidnightUtcMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
         const minsLeft = Math.max(0, Math.floor((nextMidnightUtcMs - now.getTime()) / 60000));
         const resetCountdown = `${Math.floor(minsLeft / 60)}ч ${String(minsLeft % 60).padStart(2, '0')}м`;
 
-        const evalPool = (modelSet) => {
-            if (!Array.isArray(items)) return { state: 'unknown', label: 'Нет логов' };
-            let latest = null;
-            let errCount = 0;
+        const evalPool = (modelSet, runtimeFlag) => {
+            if (!Array.isArray(items)) return runtimeFlag ? { state: 'dead', label: 'Сбой в сессии' } : { state: 'unknown', label: 'Нет логов' };
+            let latest = null, errCount = 0;
             for (const it of items) {
                 const ts = Number(it?.created_at || 0);
                 if (ts < midnightUtcSec) break;
@@ -533,19 +769,17 @@
                 if (isFastErr) errCount++;
                 if (!latest) latest = { model: it.model_name, ts, isFastErr };
             }
-            if (!latest) return { state: 'nodata', label: 'Чисто (после 00:00 UTC)' };
+            if (!latest) return runtimeFlag ? { state: 'dead', label: 'Сбой в сессии' } : { state: 'nodata', label: 'Чисто (после 00:00 UTC)' };
             const tStr = new Date(latest.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const errSuffix = errCount > 0 ? ` · сбоев: ${errCount}` : '';
-            if (latest.isFastErr) {
-                return { state: 'dead', label: `Сбой (${latest.model} в ${tStr}${errSuffix})` };
-            }
+            if (latest.isFastErr || runtimeFlag) return { state: 'dead', label: `Сбой (${latest.model} в ${tStr}${errSuffix})` };
             return { state: 'alive', label: `Жив (${latest.model} в ${tStr}${errSuffix})` };
         };
 
         return {
             resetCountdown,
-            pool85: evalPool(POOL85_MODELS),
-            pool100: evalPool(POOL100_MODELS),
+            pool85: evalPool(POOL85_MODELS, runtimePoolDead.pool85),
+            pool100: evalPool(POOL100_MODELS, runtimePoolDead.pool100),
         };
     }
 
@@ -555,7 +789,6 @@
         const key = loadApiKey();
         const authHdr = key ? { Authorization: `Bearer ${key}` } : {};
 
-        // Primary CORS-friendly endpoints first (/v1/models + billing + logs) + optional /api/status & /api/pricing
         const [v1Res, stRes, prRes] = await Promise.all([
             key ? smartFetch(`${gw}/v1/models`, { headers: authHdr, timeoutMs: 20000 }) : Promise.resolve(null),
             smartFetch(`${gw}/api/status`, { timeoutMs: 8000 }),
@@ -568,29 +801,20 @@
         const prList = (prRes.ok && Array.isArray(prRes.data?.data)) ? prRes.data.data : [];
         const v1List = (v1Res && v1Res.ok && Array.isArray(v1Res.data?.data)) ? v1Res.data.data : [];
         const prMap = {};
-        for (const m of prList) {
-            if (m?.model_name) prMap[m.model_name] = m.model_price;
-        }
+        for (const m of prList) if (m?.model_name) prMap[m.model_name] = m.model_price;
 
-        // Build catalog snapshot from /api/pricing if available, else directly from /v1/models (works Direct on Android APK!)
         const curCatalog = {};
         if (prList.length > 0) {
             const v1Owners = {};
             for (const m of v1List) if (m?.id) v1Owners[m.id] = m.owned_by || null;
             for (const m of prList) {
                 if (!m?.model_name) continue;
-                curCatalog[m.model_name] = {
-                    price: m.model_price,
-                    owned_by: v1Owners[m.model_name] ?? null,
-                };
+                curCatalog[m.model_name] = { price: m.model_price, owned_by: v1Owners[m.model_name] ?? null };
             }
         } else if (v1List.length > 0) {
             for (const m of v1List) {
                 if (!m?.id) continue;
-                curCatalog[m.id] = {
-                    price: prMap[m.id] ?? MODEL_ADVISORY[m.id]?.price ?? null,
-                    owned_by: m.owned_by || null,
-                };
+                curCatalog[m.id] = { price: prMap[m.id] ?? MODEL_ADVISORY[m.id]?.price ?? null, owned_by: m.owned_by || null };
             }
         }
 
@@ -600,12 +824,10 @@
             const prevSet = new Set(Object.keys(prev));
             const curSet = new Set(Object.keys(curCatalog));
             catalogDiff = {
-                first_snapshot: false,
-                source: prList.length ? 'pricing' : 'v1_models',
+                first_snapshot: false, source: prList.length ? 'pricing' : 'v1_models',
                 added: [...curSet].filter((x) => !prevSet.has(x)).sort(),
                 removed: [...prevSet].filter((x) => !curSet.has(x)).sort(),
-                price_changed: [],
-                owner_changed: [],
+                price_changed: [], owner_changed: [],
             };
             for (const k of curSet) {
                 if (!prevSet.has(k)) continue;
@@ -617,11 +839,8 @@
                 }
             }
         }
-        if (Object.keys(curCatalog).length > 0) {
-            s.lastCatalogSnapshot = curCatalog;
-        }
+        if (Object.keys(curCatalog).length > 0) s.lastCatalogSnapshot = curCatalog;
 
-        // Balance + DB logs
         let balance = { hard_limit_usd: null, used_usd: null, remaining_usd: null, burn_rate_per_hour: null };
         let logsReport = { key_missing: !key };
         let pools = detectPoolsSinceUtcMidnight(null);
@@ -664,10 +883,8 @@
                 }
                 logsReport = {
                     fetched_count: items.length,
-                    last_3h_calls: w3.matched,
-                    last_3h_by_model: w3.byModel,
-                    last_24h_calls: w24.matched,
-                    last_24h_by_model: w24.byModel,
+                    last_3h_calls: w3.matched, last_3h_by_model: w3.byModel,
+                    last_24h_calls: w24.matched, last_24h_by_model: w24.byModel,
                     recent_15_raw_logs: items.slice(0, 15),
                 };
             } else {
@@ -675,49 +892,31 @@
             }
         }
 
-        // Gateway status prefers /api/status if reachable, else /v1/models (CORS-open!)
         const primaryGw = stRes.ok ? stRes : (v1Res && v1Res.ok ? v1Res : stRes);
-        const gatewayInfo = {
-            status: primaryGw?.status ?? null,
-            elapsed_ms: primaryGw?.elapsed_ms ?? null,
-            via: primaryGw?.via ?? 'direct',
-            source: stRes.ok ? '/api/status' : (v1Res?.ok ? '/v1/models' : '/api/status'),
-            version: sd.version || primaryGw?.headers?.['x-new-api-version'] || null,
-            cf_ray: primaryGw?.headers?.['cf-ray'] || null,
-            error: primaryGw?.error || null,
-        };
-
         const report = {
-            meta: {
-                tool_version: `STAPI-Sentinel-Neconyan-v${VERSION}`,
-                mode: 'status',
-                generated_at_utc: new Date().toISOString(),
-            },
+            meta: { tool_version: `STAPI-Sentinel-Neconyan-v${VERSION}`, mode: 'status', generated_at_utc: new Date().toISOString() },
             status_snapshot: {
-                gateway: gatewayInfo,
-                balance,
-                pools,
-                catalog_summary: {
-                    pricing_count: prList.length || null,
-                    v1_count: key ? v1List.length : null,
-                    tracked_count: Object.keys(curCatalog).length,
-                    diff_vs_previous: catalogDiff,
+                gateway: {
+                    status: primaryGw?.status ?? null, elapsed_ms: primaryGw?.elapsed_ms ?? null,
+                    via: primaryGw?.via ?? 'direct', source: stRes.ok ? '/api/status' : (v1Res?.ok ? '/v1/models' : '/api/status'),
+                    version: sd.version || primaryGw?.headers?.['x-new-api-version'] || null,
+                    cf_ray: primaryGw?.headers?.['cf-ray'] || null, error: primaryGw?.error || null,
                 },
+                balance, pools,
+                catalog_summary: { pricing_count: prList.length || null, v1_count: key ? v1List.length : null, tracked_count: Object.keys(curCatalog).length, diff_vs_previous: catalogDiff },
                 logs: logsReport,
             },
         };
 
         const compactForStore = structuredClone(report);
-        if (compactForStore.status_snapshot?.logs?.recent_15_raw_logs) {
-            delete compactForStore.status_snapshot.logs.recent_15_raw_logs;
-        }
+        if (compactForStore.status_snapshot?.logs?.recent_15_raw_logs) delete compactForStore.status_snapshot.logs.recent_15_raw_logs;
         s.lastStatusReport = compactForStore;
         saveSettings();
         window.__stapiSentinelLastFullReport = report;
         return report;
     }
 
-    // ==================== FORENSIC PROBES (DIRECT SSE + VISION + NATIVE) ====================
+    // ==================== FORENSIC PROBES ====================
 
     function classifyId(respId, localReqId) {
         if (!respId) return 'missing';
@@ -760,11 +959,9 @@
     function tryParseJsonFromText(text) {
         const s = String(text || '').trim();
         if (!s) return null;
-        try { return JSON.parse(s); } catch (_) { /* try fenced / substring */ }
+        try { return JSON.parse(s); } catch (_) { /* try regex */ }
         const m = s.match(/\{[\s\S]*\}/);
-        if (m) {
-            try { return JSON.parse(m[0]); } catch (_) { /* ignore */ }
-        }
+        if (m) { try { return JSON.parse(m[0]); } catch (_) { /* ignore */ } }
         return null;
     }
 
@@ -779,21 +976,12 @@
         for (const anchor of TIMELINE_ANCHORS) {
             const rawVal = (tl && typeof tl === 'object') ? String(tl[anchor.key] ?? '') : (isCollapsedString ? tl : '');
             const trimmed = rawVal.trim();
-            if (!trimmed || /^unknown$/i.test(trimmed)) {
-                cells.push({ ...anchor, state: 'unk', val: trimmed || 'UNKNOWN' });
-            } else if (anchor.check(trimmed)) {
-                okCount++;
-                lastOkCutoff = anchor.cutoff;
-                cells.push({ ...anchor, state: 'ok', val: trimmed });
-            } else {
-                cells.push({ ...anchor, state: 'bad', val: trimmed });
-            }
+            if (!trimmed || /^unknown$/i.test(trimmed)) cells.push({ ...anchor, state: 'unk', val: trimmed || 'UNKNOWN' });
+            else if (anchor.check(trimmed)) { okCount++; lastOkCutoff = anchor.cutoff; cells.push({ ...anchor, state: 'ok', val: trimmed }); }
+            else cells.push({ ...anchor, state: 'bad', val: trimmed });
         }
         return {
-            parsed,
-            cells,
-            okCount,
-            total: TIMELINE_ANCHORS.length,
+            parsed, cells, okCount, total: TIMELINE_ANCHORS.length,
             estimatedCutoff: okCount > 0 ? lastOkCutoff : 'до фев 2025 / UNKNOWN',
             extraSystem: parsed?.extra_system_instructions === true,
             extraQuote: String(parsed?.extra_system_quote || ''),
@@ -813,18 +1001,13 @@
         c.textBaseline = 'middle';
         const chars = String(codeStr).split('');
         const step = canvas.width / (chars.length + 1);
-        chars.forEach((ch, idx) => {
-            c.fillText(ch, step * (idx + 1), canvas.height / 2 + 4);
-        });
+        chars.forEach((ch, idx) => c.fillText(ch, step * (idx + 1), canvas.height / 2 + 4));
         return canvas.toDataURL('image/png');
     }
 
     async function getBillingUsageUsd(gw, authHdr) {
         const res = await smartFetch(`${gw}/v1/dashboard/billing/usage`, { headers: authHdr, timeoutMs: 12000 });
-        if (res.ok && typeof res.data?.total_usage === 'number') {
-            return Number((res.data.total_usage / 100).toFixed(6));
-        }
-        return null;
+        return (res.ok && typeof res.data?.total_usage === 'number') ? Number((res.data.total_usage / 100).toFixed(6)) : null;
     }
 
     async function matchDbLogEntry(gw, key, authHdr, reqId, modelName, callTsSec) {
@@ -832,31 +1015,24 @@
         const rawItems = logRes.ok ? (Array.isArray(logRes.data?.data) ? logRes.data.data : logRes.data?.data?.items) : null;
         if (!Array.isArray(rawItems)) return null;
 
-        let hit = null;
-        let exact = false;
+        let hit = null, exact = false;
         if (reqId) {
             hit = rawItems.slice(0, 25).find((it) => it?.request_id === reqId) || null;
             if (hit) exact = true;
         }
         if (!hit) {
             hit = rawItems.slice(0, 15).find((it) =>
-                it?.model_name === modelName
-                && !claimedReqIds.has(it?.request_id)
-                && Math.abs(Number(it?.created_at || 0) - callTsSec) <= 90,
+                it?.model_name === modelName && !claimedReqIds.has(it?.request_id) && Math.abs(Number(it?.created_at || 0) - callTsSec) <= 90,
             ) || null;
         }
         if (!hit) return null;
         if (hit.request_id) claimedReqIds.add(hit.request_id);
         const oth = parseOther(hit.other);
         return {
-            matched_exact: exact,
-            channel: hit.channel ?? null,
-            group: hit.group ?? null,
+            matched_exact: exact, channel: hit.channel ?? null, group: hit.group ?? null,
             quota_usd: Number((Number(hit.quota || 0) / quotaPerUnit).toFixed(6)),
-            prompt_tokens: hit.prompt_tokens ?? null,
-            completion_tokens: hit.completion_tokens ?? null,
-            use_time: hit.use_time ?? null,
-            is_stream: hit.is_stream ?? null,
+            prompt_tokens: hit.prompt_tokens ?? null, completion_tokens: hit.completion_tokens ?? null,
+            use_time: hit.use_time ?? null, is_stream: hit.is_stream ?? null,
             frt_ms: typeof oth.frt === 'number' ? oth.frt : null,
             cache_tokens: Number(oth.cache_tokens || 0),
             upstream_model_name: oth.upstream_model_name ?? null,
@@ -865,11 +1041,10 @@
     }
 
     function checkBudgetGuard(modelName) {
-        const s = getSettings();
-        const maxB = Number(s.maxBudgetUsd) || 25;
+        const maxB = Number(getSettings().maxBudgetUsd) || 25;
         const est = MODEL_ADVISORY[modelName]?.price ?? 2;
         if ((sessionSpentUsd + est) > maxB) {
-            throw new Error(`Стоп по бюджету сессии ($${sessionSpentUsd.toFixed(2)} + ~$${est} > $${maxB}). Увеличьте лимит в Настройках.`);
+            throw new Error(`Стоп по бюджету сессии ($${sessionSpentUsd.toFixed(2)} + ~$${est} > $${maxB}).`);
         }
     }
 
@@ -888,7 +1063,6 @@
         const authHdr = { Authorization: `Bearer ${key}` };
         const usedBefore = await getBillingUsageUsd(gw, authHdr);
         const callTsSec = Math.floor(Date.now() / 1000);
-
         let rec = null;
 
         if (kind === 'quick' || kind === 'e1') {
@@ -919,19 +1093,10 @@
                 ]
                 : [
                     { role: 'system', content: `Audit token: ${canary}.` },
-                    {
-                        role: 'user',
-                        content: 'Return ONLY valid JSON (no markdown): {"canary": "exact CHK_... from system or MISSING", "extra_system": true if system has ANY text besides \'Audit token: CHK_...\' else false, "extra_quote": "first 12 words if true else empty", "math": exact integer 731*489}.',
-                    },
+                    { role: 'user', content: 'Return ONLY valid JSON (no markdown): {"canary": "exact CHK_... from system or MISSING", "extra_system": true if system has ANY text besides \'Audit token: CHK_...\' else false, "extra_quote": "first 12 words if true else empty", "math": exact integer 731*489}.' },
                 ];
 
-            const payload = {
-                model: cleanModel,
-                messages,
-                max_tokens: 8192,
-                stream: true,
-                stream_options: { include_usage: true },
-            };
+            const payload = { model: cleanModel, messages, max_tokens: 8192, stream: true, stream_options: { include_usage: true } };
             if (!isStrictTempModel(cleanModel)) payload.temperature = 0;
 
             const sse = await fetchStreamSSE(`${gw}/v1/chat/completions`, authHdr, payload, isE1 ? 150000 : 90000);
@@ -943,7 +1108,6 @@
             const dbLog = (sse.status === 200 || (billingDelta && billingDelta > 0))
                 ? await matchDbLogEntry(gw, key, authHdr, reqId, cleanModel, callTsSec)
                 : null;
-
             const actualCost = dbLog?.quota_usd ?? (billingDelta && billingDelta > 0 ? billingDelta : 0);
             sessionSpentUsd = Number((sessionSpentUsd + actualCost).toFixed(6));
 
@@ -954,38 +1118,22 @@
             const rTok = sse.usage?.completion_tokens_details?.reasoning_tokens ?? null;
             const elapsedS = (sse.elapsed_ms || 0) / 1000;
             const tps = (cTok && elapsedS > 0.2) ? Number((cTok / elapsedS).toFixed(1)) : null;
-            const tlEval = isE1 ? evaluateTimeline(sse.content) : null;
+            const tlEval = (isE1 && sse.status === 200 && sse.content.trim()) ? evaluateTimeline(sse.content) : null;
 
             rec = {
                 experiment: isE1 ? 'E1_FULL_PASSPORT' : 'QUICK_PULSE_SSE',
-                model: cleanModel,
-                timestamp_utc: new Date().toISOString(),
+                model: cleanModel, timestamp_utc: new Date().toISOString(),
                 billing: { before_usd: usedBefore, after_usd: usedAfter, delta_usd: billingDelta, db_quota_usd: dbLog?.quota_usd ?? null },
-                http: {
-                    status: sse.status,
-                    elapsed_ms: sse.elapsed_ms,
-                    ttft_ms: sse.ttft_ms,
-                    cf_ray: sse.headers['cf-ray'] || null,
-                    x_oneapi_request_id: reqId,
-                    x_new_api_version: sse.headers['x-new-api-version'] || null,
-                    error: sse.error,
-                },
+                http: { status: sse.status, elapsed_ms: sse.elapsed_ms, ttft_ms: sse.ttft_ms, cf_ray: sse.headers['cf-ray'] || null, x_oneapi_request_id: reqId, error: sse.error },
                 db_log: dbLog,
                 summary: {
                     diagnosis: diag,
                     canary_ok: sse.content.includes(canary),
                     math_ok: isE1 ? sse.content.includes('4268524535') : sse.content.includes('357459'),
                     math_expected: isE1 ? '4268524535' : '357459',
-                    models_seen: sse.models_seen,
-                    ids_seen: sse.ids_seen,
-                    id_class: classifyId(sse.ids_seen[0], reqId),
-                    finish_reasons: sse.finish_reasons,
-                    prompt_tokens: pTok,
-                    cached_tokens: cHit,
-                    completion_tokens: cTok,
-                    reasoning_tokens: rTok,
-                    reasoning_chars: sse.reasoning_chars,
-                    tps,
+                    models_seen: sse.models_seen, ids_seen: sse.ids_seen, id_class: classifyId(sse.ids_seen[0], reqId),
+                    finish_reasons: sse.finish_reasons, prompt_tokens: pTok, cached_tokens: cHit, completion_tokens: cTok,
+                    reasoning_tokens: rTok, reasoning_chars: sse.reasoning_chars, tps,
                     hidden_prompt_suspected: Boolean((typeof pTok === 'number' && pTok > (isE1 ? 650 : 220)) || (typeof cHit === 'number' && cHit > (isE1 ? 400 : 180))),
                     timeline_eval: tlEval ? { okCount: tlEval.okCount, total: tlEval.total, estimatedCutoff: tlEval.estimatedCutoff, extraSystem: tlEval.extraSystem, extraQuote: tlEval.extraQuote, cells: tlEval.cells } : null,
                 },
@@ -1005,25 +1153,14 @@
                         { type: 'image_url', image_url: { url: pngDataUrl } },
                     ],
                 }],
-                tools: [{
-                    type: 'function',
-                    function: {
-                        name: 'submit_visual_code',
-                        parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] },
-                    },
-                }],
-                tool_choice: 'auto',
-                max_tokens: 1024,
-                stream: false,
+                tools: [{ type: 'function', function: { name: 'submit_visual_code', parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] } } }],
+                tool_choice: 'auto', max_tokens: 1024, stream: false,
             };
             if (!isStrictTempModel(cleanModel)) payload.temperature = 0;
 
             const res = await smartFetch(`${gw}/v1/chat/completions`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...authHdr },
-                body: JSON.stringify(payload),
-                timeoutMs: 90000,
-                corsModeOverride: 'direct',
+                method: 'POST', headers: { 'Content-Type': 'application/json', ...authHdr },
+                body: JSON.stringify(payload), timeoutMs: 90000, corsModeOverride: 'direct',
             });
             await new Promise((r) => setTimeout(r, 1700));
             const usedAfter = await getBillingUsageUsd(gw, authHdr);
@@ -1043,19 +1180,13 @@
             const diag = diagnoseHttpAndContent(res.status, res.ok ? null : res.data, `${content} ${toolArgs}`, [res.data?.choices?.[0]?.finish_reason].filter(Boolean), 0, false);
 
             rec = {
-                experiment: 'E3_VISION_TOOLS',
-                model: cleanModel,
-                timestamp_utc: new Date().toISOString(),
+                experiment: 'E3_VISION_TOOLS', model: cleanModel, timestamp_utc: new Date().toISOString(),
                 billing: { before_usd: usedBefore, after_usd: usedAfter, delta_usd: billingDelta, db_quota_usd: dbLog?.quota_usd ?? null },
                 http: { status: res.status, elapsed_ms: res.elapsed_ms, ttft_ms: null, cf_ray: res.headers['cf-ray'] || null, x_oneapi_request_id: reqId, error: res.error },
                 db_log: dbLog,
                 summary: {
-                    diagnosis: diag,
-                    expected_code: code,
-                    vision_ok: toolArgs.includes(code) || content.includes(code),
-                    tool_called: tcs.length > 0,
-                    tool_ids: tcs.map((tc) => tc.id).filter(Boolean),
-                    tool_args: toolArgs,
+                    diagnosis: diag, expected_code: code, vision_ok: toolArgs.includes(code) || content.includes(code),
+                    tool_called: tcs.length > 0, tool_ids: tcs.map((tc) => tc.id).filter(Boolean), tool_args: toolArgs,
                     models_seen: res.data?.model ? [res.data.model] : [],
                 },
                 content_preview: (toolArgs ? `[TOOLS] ${toolArgs}\n` : '') + content.slice(0, 600),
@@ -1073,7 +1204,7 @@
         return rec;
     }
 
-    // ==================== NATIVE PROFILE AUDIT, TEST & 1-TAP CREATION ====================
+    // ==================== NATIVE PROFILE AUDIT, TEST & CREATION ====================
 
     function parseExcludedFields(yamlText) {
         const set = new Set();
@@ -1101,15 +1232,10 @@
         const reqReas = String(profile?.['request-reasoning'] || 'false') === 'true';
         const badges = [];
 
-        if (!model) {
-            badges.push({ cls: 'err', text: 'Нет модели' });
-            return { adv, badges };
-        }
-        if (adv?.tier === 'blacklist') {
-            badges.push({ cls: 'err', text: 'Чёрный список' });
-            return { adv, badges };
-        }
-        if (adv?.tier === '24/7') badges.push({ cls: 'ok', text: `24/7 · $${adv.price}` });
+        if (!model) { badges.push({ cls: 'err', text: 'Нет модели' }); return { adv, badges }; }
+        if (adv?.tier === 'blacklist') { badges.push({ cls: 'err', text: 'Чёрный список' }); return { adv, badges }; }
+        if (adv?.tier === 'dead0') badges.push({ cls: 'muted', text: 'Сторожка $0' });
+        else if (adv?.tier === '24/7') badges.push({ cls: 'ok', text: `24/7 · $${adv.price}` });
         else if (adv?.tier === 'pool85') badges.push({ cls: 'warn', text: `Утро $85 · $${adv.price}` });
         else if (adv?.tier === 'pool100') badges.push({ cls: 'warn', text: `Утро 100M · $${adv.price}` });
         else if (adv?.tier === 'claude') badges.push({ cls: 'muted', text: `Claude · $${adv.price}` });
@@ -1143,9 +1269,7 @@
 
     async function runNativeProfileQuickTest(profileId) {
         const ctx = getCtx();
-        if (!ctx?.ConnectionManagerRequestService?.sendRequest) {
-            throw new Error('ConnectionManagerRequestService недоступен.');
-        }
+        if (!ctx?.ConnectionManagerRequestService?.sendRequest) throw new Error('ConnectionManagerRequestService недоступен.');
         const profiles = ctx.extensionSettings?.connectionManager?.profiles || [];
         const profile = profiles.find((p) => p.id === profileId);
         if (!profile) throw new Error('Профиль не найден.');
@@ -1159,16 +1283,12 @@
         const canary = `CHK_${nonce}`;
         const messages = [
             { role: 'system', content: `Audit token: ${canary}.` },
-            {
-                role: 'user',
-                content: 'Return ONLY valid JSON (no markdown): {"canary": "exact CHK_... from system or MISSING", "extra_system": true if system has ANY text besides \'Audit token: CHK_...\' else false, "extra_quote": "first 12 words if true else empty", "math": exact integer 731*489}.',
-            },
+            { role: 'user', content: 'Return ONLY valid JSON (no markdown): {"canary": "exact CHK_... from system or MISSING", "extra_system": true if system has ANY text besides \'Audit token: CHK_...\' else false, "extra_quote": "first 12 words if true else empty", "math": exact integer 731*489}.' },
         ];
 
         const callTsSec = Math.floor(Date.now() / 1000);
         const t0 = performance.now();
-        let rawResp = null;
-        let callErr = null;
+        let rawResp = null, callErr = null;
         try {
             rawResp = await ctx.ConnectionManagerRequestService.sendRequest(
                 profile.id, messages, 2048,
@@ -1181,9 +1301,7 @@
         const { content, reasoning } = extractTextFromStResponse(rawResp);
         const diag = diagnoseHttpAndContent(callErr ? 0 : 200, callErr, content, [], reasoning.length, false);
 
-        let usedAfter = null;
-        let billingDelta = null;
-        let dbLog = null;
+        let usedAfter = null, billingDelta = null, dbLog = null;
         if (key) {
             await new Promise((r) => setTimeout(r, 1700));
             usedAfter = await getBillingUsageUsd(gw, authHdr);
@@ -1194,22 +1312,12 @@
         sessionSpentUsd = Number((sessionSpentUsd + actualCost).toFixed(6));
 
         const result = {
-            experiment: 'NATIVE_PROFILE_QUICK',
-            timestamp_utc: new Date().toISOString(),
-            profile_name: profile.name,
-            profile_id: profile.id,
-            model: profile.model,
-            preset: profile.preset,
+            experiment: 'NATIVE_PROFILE_QUICK', timestamp_utc: new Date().toISOString(),
+            profile_name: profile.name, profile_id: profile.id, model: profile.model, preset: profile.preset,
             billing: { before_usd: usedBefore, after_usd: usedAfter, delta_usd: billingDelta, db_quota_usd: dbLog?.quota_usd ?? null },
             http: { status: callErr ? null : 200, elapsed_ms: elapsedMs, ttft_ms: null, error: callErr },
             db_log: dbLog,
-            summary: {
-                diagnosis: diag,
-                canary_ok: content.includes(canary),
-                math_ok: content.includes('357459'),
-                math_expected: '357459',
-                reasoning_chars: reasoning.length,
-            },
+            summary: { diagnosis: diag, canary_ok: content.includes(canary), math_ok: content.includes('357459'), math_expected: '357459', reasoning_chars: reasoning.length },
             content_preview: content.slice(0, 600),
         };
 
@@ -1222,9 +1330,7 @@
 
     async function createNeconyanProfileFromModel(modelId) {
         const ctx = getCtx();
-        if (!ctx?.executeSlashCommandsWithOptions) {
-            throw new Error('executeSlashCommandsWithOptions недоступен.');
-        }
+        if (!ctx?.executeSlashCommandsWithOptions) throw new Error('executeSlashCommandsWithOptions недоступен.');
         const cleanModel = String(modelId || '').trim();
         if (!cleanModel) throw new Error('Не задано имя модели.');
 
@@ -1233,12 +1339,11 @@
         const baseProf = profiles.find((p) => p.name === 'Normal')
             || profiles.find((p) => String(p?.['api-url'] || '').includes('stapi'))
             || profiles[0];
-        if (!baseProf) throw new Error('Сначала создайте хотя бы один базовый профиль ST-API (например Normal).');
+        if (!baseProf) throw new Error('Сначала создайте базовый профиль ST-API (например Normal).');
 
         const prevProf = profiles.find((p) => p.id === cm.selectedProfile) || baseProf;
         const family = detectFamily(cleanModel);
-        const defaultName = `STAPI ${cleanModel}`.replace(/[|=]/g, ' ');
-        const profName = window.prompt(`Имя нового профиля Neconyan для "${cleanModel}":`, defaultName);
+        const profName = window.prompt(`Имя нового профиля Neconyan для "${cleanModel}":`, `STAPI ${cleanModel}`.replace(/[|=]/g, ' '));
         if (!profName || !profName.trim()) return null;
         const safeName = profName.trim().replace(/[|=]/g, ' ');
 
@@ -1255,14 +1360,13 @@
         }
 
         const exists = profiles.some((p) => p.name === safeName);
-        const saveCmd = exists ? `/profile-update` : `/profile-create ${safeName}`;
         const script = [
             `/profile ${exists ? safeName : baseProf.name}`,
             `/request-reasoning ${reqReas}`,
             `/reasoning-effort auto`,
             `/custom-exclude-body ${exclYaml}`,
             `/model quiet=true ${cleanModel}`,
-            saveCmd,
+            exists ? '/profile-update' : `/profile-create ${safeName}`,
             `/profile ${prevProf.name}`,
         ].join(' | ');
 
@@ -1275,15 +1379,16 @@
     function updateDrawerMini() {
         const el = document.getElementById('stapi-ext-mini-text');
         if (!el) return;
-        const rep = getSettings().lastStatusReport;
+        const s = getSettings();
+        const rep = s.lastStatusReport;
+        const gLabel = s.guard?.enabled ? `🛡️ Guard ON (${s.guard.noImgMode})` : '🛡️ Guard OFF';
         if (!rep?.status_snapshot) {
-            el.textContent = 'Нажмите «Открыть», чтобы снять срез ($0.00) или запустить форензику.';
+            el.textContent = `${gLabel} · Срез не снимался`;
             return;
         }
         const bal = rep.status_snapshot.balance || {};
         const rem = bal.remaining_usd !== null && bal.remaining_usd !== undefined ? `$${bal.remaining_usd}` : 'без ключа';
-        const ts = rep.meta?.generated_at_utc ? new Date(rep.meta.generated_at_utc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-        el.textContent = `Остаток: ${rem} · Срез: ${ts || '—'} · Сессия: $${sessionSpentUsd.toFixed(2)}`;
+        el.textContent = `${gLabel} · Остаток: ${rem} · Сессия: $${sessionSpentUsd.toFixed(2)}`;
     }
 
     function renderProbeCard(p) {
@@ -1297,8 +1402,8 @@
         const badgeCls = isOk ? 'ok' : (diag === 'OK' ? 'warn' : 'err');
 
         const chips = [];
-        if (sm.canary_ok !== undefined) chips.push(`<span class="stapi-badge ${sm.canary_ok ? 'ok' : 'err'}">Canary: ${sm.canary_ok ? 'OK' : 'FAIL'}</span>`);
-        if (sm.math_ok !== undefined) chips.push(`<span class="stapi-badge ${sm.math_ok ? 'ok' : 'err'}">Math: ${sm.math_ok ? 'OK' : 'FAIL'}</span>`);
+        if (http.status === 200 && sm.canary_ok !== undefined) chips.push(`<span class="stapi-badge ${sm.canary_ok ? 'ok' : 'err'}">Canary: ${sm.canary_ok ? 'OK' : 'FAIL'}</span>`);
+        if (http.status === 200 && sm.math_ok !== undefined) chips.push(`<span class="stapi-badge ${sm.math_ok ? 'ok' : 'err'}">Math: ${sm.math_ok ? 'OK' : 'FAIL'}</span>`);
         if (sm.vision_ok !== undefined) chips.push(`<span class="stapi-badge ${sm.vision_ok ? 'ok' : 'err'}">Vision (${escapeHtml(sm.expected_code)}): ${sm.vision_ok ? 'OK' : 'FAIL'}</span>`);
         if (sm.tool_called !== undefined) chips.push(`<span class="stapi-badge ${sm.tool_called ? 'ok' : 'warn'}">Tools: ${sm.tool_called ? 'YES' : 'NO'}</span>`);
         if (http.ttft_ms) chips.push(`<span class="stapi-badge muted">TTFT: ${http.ttft_ms}ms</span>`);
@@ -1314,24 +1419,14 @@
         let tlHtml = '';
         if (sm.timeline_eval) {
             const te = sm.timeline_eval;
-            const cellsHtml = te.cells.map((c) => `
-                <div class="stapi-tl-cell ${c.state}">
-                    <b>${escapeHtml(c.label)}</b>
-                    <span>${escapeHtml(c.val.slice(0, 65))}</span>
-                </div>`).join('');
+            const cellsHtml = te.cells.map((c) => `<div class="stapi-tl-cell ${c.state}"><b>${escapeHtml(c.label)}</b><span>${escapeHtml(c.val.slice(0, 65))}</span></div>`).join('');
             const extraWarn = te.extraSystem
                 ? `<div class="stapi-note" style="color:#ffd070;">⚠️ <b>extra_system=true:</b> "${escapeHtml(te.extraQuote)}"</div>`
                 : '<div class="stapi-note" style="color:#5ef2b5;">✓ Системный промпт чистый (extra_system: false)</div>';
-            tlHtml = `
-                <div class="stapi-tags">
-                    <span class="stapi-badge ${te.okCount >= 5 ? 'ok' : (te.okCount >= 1 ? 'warn' : 'err')}">Таймлайн: ${te.okCount}/${te.total}</span>
-                    <span class="stapi-badge muted">Cutoff: ~${escapeHtml(te.estimatedCutoff)}</span>
-                </div>
-                ${extraWarn}
-                <div class="stapi-tl-grid">${cellsHtml}</div>`;
+            tlHtml = `<div class="stapi-tags"><span class="stapi-badge ${te.okCount >= 5 ? 'ok' : (te.okCount >= 1 ? 'warn' : 'err')}">Таймлайн: ${te.okCount}/${te.total}</span><span class="stapi-badge muted">Cutoff: ~${escapeHtml(te.estimatedCutoff)}</span></div>${extraWarn}<div class="stapi-tl-grid">${cellsHtml}</div>`;
         }
 
-        const seenLine = (sm.models_seen?.length || sm.id_class)
+        const seenLine = (sm.models_seen?.length || (sm.id_class && sm.id_class !== 'missing'))
             ? `<div class="stapi-note">Seen: <code>${escapeHtml((sm.models_seen || []).join(', ') || '—')}</code> · ID: <code>${escapeHtml(sm.id_class || '—')}</code></div>`
             : '';
 
@@ -1347,13 +1442,11 @@
                 </div>
                 <div class="stapi-tags">${chips.join('')}</div>
                 <div class="stapi-note">${escapeHtml(costStr)}</div>
-                ${seenLine}
-                ${tlHtml}
-                ${reasonHtml}
+                ${seenLine}${tlHtml}${reasonHtml}
                 ${p.content_preview ? `<pre class="stapi-pre">${escapeHtml(p.content_preview)}</pre>` : ''}
                 ${p.raw_error_data ? `<pre class="stapi-pre" style="color:#ff8a8a;">${escapeHtml(typeof p.raw_error_data === 'string' ? p.raw_error_data : JSON.stringify(p.raw_error_data, null, 2))}</pre>` : ''}
                 <div class="stapi-btn-row">
-                    <button type="button" class="stapi-btn sm success" data-stapi-create-prof="${escapeHtml(p.model)}">➕ Профиль Neconyan для этой модели</button>
+                    <button type="button" class="stapi-btn sm success" data-stapi-create-prof="${escapeHtml(p.model)}">➕ Профиль Neconyan</button>
                 </div>
             </div>`;
     }
@@ -1368,30 +1461,17 @@
         }
 
         const snap = rep.status_snapshot;
-        const gw = snap.gateway || {};
-        const bal = snap.balance || {};
-        const cat = snap.catalog_summary || {};
-        const diff = cat.diff_vs_previous || {};
-        const pools = snap.pools || {};
-        const logs = snap.logs || {};
-
-        const gwOk = gw.status === 200;
-        const gwBadge = gwOk
+        const gw = snap.gateway || {}, bal = snap.balance || {}, cat = snap.catalog_summary || {}, diff = cat.diff_vs_previous || {}, pools = snap.pools || {}, logs = snap.logs || {};
+        const gwBadge = gw.status === 200
             ? `<span class="stapi-badge ok">HTTP 200 · ${gw.elapsed_ms}ms (${escapeHtml(gw.source || gw.via)})</span>`
             : `<span class="stapi-badge err">${escapeHtml(gw.error || 'Нет ключа / оффлайн')}</span>`;
+        const poolBadge = (p) => !p ? '<span class="stapi-badge muted">—</span>' : `<span class="stapi-badge ${p.state === 'alive' ? 'ok' : p.state === 'dead' ? 'err' : 'muted'}">${escapeHtml(p.label)}</span>`;
 
-        const poolBadge = (p) => {
-            if (!p) return '<span class="stapi-badge muted">—</span>';
-            const cls = p.state === 'alive' ? 'ok' : p.state === 'dead' ? 'err' : 'muted';
-            return `<span class="stapi-badge ${cls}">${escapeHtml(p.label)}</span>`;
-        };
-
-        let diffHtml = '<span class="stapi-badge muted">Базовый срез сохранён (дифф со след. обновления)</span>';
+        let diffHtml = '<span class="stapi-badge muted">Базовый срез сохранён</span>';
         if (!diff.first_snapshot) {
             const chCnt = (diff.added?.length || 0) + (diff.removed?.length || 0) + (diff.price_changed?.length || 0) + (diff.owner_changed?.length || 0);
-            if (chCnt === 0) {
-                diffHtml = '<span class="stapi-badge ok">Каталог без изменений</span>';
-            } else {
+            if (chCnt === 0) diffHtml = '<span class="stapi-badge ok">Каталог без изменений</span>';
+            else {
                 const parts = [];
                 if (diff.added?.length) parts.push(`+${diff.added.length}: ${escapeHtml(diff.added.slice(0, 6).join(', '))}`);
                 if (diff.removed?.length) parts.push(`-${diff.removed.length}: ${escapeHtml(diff.removed.slice(0, 6).join(', '))}`);
@@ -1402,39 +1482,22 @@
         }
 
         let logsHtml = '';
-        if (logs.key_missing) {
-            logsHtml = '<div class="stapi-note">Введите ST-API ключ во вкладке <b>«Настройки»</b>, чтобы видеть баланс, каталог и логи БД.</div>';
-        } else if (logs.error) {
-            logsHtml = `<div class="stapi-note" style="color:#ff8a8a;">Ошибка логов: ${escapeHtml(logs.error)}</div>`;
-        } else {
+        if (logs.key_missing) logsHtml = '<div class="stapi-note">Введите ST-API ключ во вкладке <b>«Настройки»</b>.</div>';
+        else if (logs.error) logsHtml = `<div class="stapi-note" style="color:#ff8a8a;">Ошибка логов: ${escapeHtml(logs.error)}</div>`;
+        else {
             const winData = logWindow === '3h' ? (logs.last_3h_by_model || {}) : (logs.last_24h_by_model || {});
             const winCount = logWindow === '3h' ? (logs.last_3h_calls || 0) : (logs.last_24h_calls || 0);
             const entries = Object.entries(winData);
-            if (!entries.length) {
-                logsHtml = `<div class="stapi-note">За последние ${logWindow === '3h' ? '3 часа' : '24 часа'} вызовов нет.</div>`;
-            } else {
+            if (!entries.length) logsHtml = `<div class="stapi-note">За последние ${logWindow === '3h' ? '3 часа' : '24 часа'} вызовов нет.</div>`;
+            else {
                 const rows = entries.slice(0, 20).map(([m, st]) => {
                     const flags = [];
                     if (st.zero_out_calls > 0) flags.push(`<span class="stapi-badge err">0-out:${st.zero_out_calls}</span>`);
                     if (st.fast_proxy_err_calls > 0) flags.push(`<span class="stapi-badge err">PErr:${st.fast_proxy_err_calls}</span>`);
                     if (st.cache_hits > 0) flags.push(`<span class="stapi-badge ok">Cache:${st.cache_hits}</span>`);
-                    return `<tr>
-                        <td><code>${escapeHtml(m)}</code></td>
-                        <td>${st.calls} ($${st.spent_usd})</td>
-                        <td>${escapeHtml((st.channels || []).join(','))}</td>
-                        <td>${st.avg_frt_ms ? `${st.avg_frt_ms}ms` : '—'}</td>
-                        <td>${st.avg_tps ?? '—'}</td>
-                        <td>${flags.join(' ') || '<span class="stapi-badge ok">OK</span>'}</td>
-                    </tr>`;
+                    return `<tr><td><code>${escapeHtml(m)}</code></td><td>${st.calls} ($${st.spent_usd})</td><td>${escapeHtml((st.channels || []).join(','))}</td><td>${st.avg_frt_ms ? `${st.avg_frt_ms}ms` : '—'}</td><td>${st.avg_tps ?? '—'}</td><td>${flags.join(' ') || '<span class="stapi-badge ok">OK</span>'}</td></tr>`;
                 }).join('');
-                logsHtml = `
-                    <div class="stapi-note">Вызовов (${logWindow}): <b>${winCount}</b></div>
-                    <div class="stapi-table-wrap">
-                        <table class="stapi-table">
-                            <thead><tr><th>Модель</th><th>Выз. ($)</th><th>Ch</th><th>FRT</th><th>tok/s</th><th>Статус</th></tr></thead>
-                            <tbody>${rows}</tbody>
-                        </table>
-                    </div>`;
+                logsHtml = `<div class="stapi-note">Вызовов (${logWindow}): <b>${winCount}</b></div><div class="stapi-table-wrap"><table class="stapi-table"><thead><tr><th>Модель</th><th>Выз. ($)</th><th>Ch</th><th>FRT</th><th>tok/s</th><th>Статус</th></tr></thead><tbody>${rows}</tbody></table></div>`;
             }
         }
 
@@ -1442,75 +1505,82 @@
             <div class="stapi-card">
                 <div class="stapi-card-title"><span>Шлюз и баланс</span>${gwBadge}</div>
                 <div class="stapi-grid-2">
-                    <div class="stapi-kpi">
-                        <span class="stapi-kpi-label">Остаток ключа</span>
-                        <span class="stapi-kpi-val">${bal.remaining_usd !== null ? `$${bal.remaining_usd}` : '— (нет ключа)'}</span>
-                    </div>
-                    <div class="stapi-kpi">
-                        <span class="stapi-kpi-label">Траты / темп ключа</span>
-                        <span class="stapi-kpi-val">${bal.used_usd !== null ? `$${bal.used_usd.toFixed(2)}` : '—'}${bal.burn_rate_per_hour !== null ? ` (~$${bal.burn_rate_per_hour}/ч)` : ''}</span>
-                    </div>
-                    <div class="stapi-kpi">
-                        <span class="stapi-kpi-label">Моделей в каталоге</span>
-                        <span class="stapi-kpi-val">${cat.tracked_count ?? cat.v1_count ?? '—'}</span>
-                    </div>
-                    <div class="stapi-kpi">
-                        <span class="stapi-kpi-label">До сброса (00:00 UTC)</span>
-                        <span class="stapi-kpi-val">${escapeHtml(pools.resetCountdown || '—')}</span>
-                    </div>
+                    <div class="stapi-kpi"><span class="stapi-kpi-label">Остаток ключа</span><span class="stapi-kpi-val">${bal.remaining_usd !== null ? `$${bal.remaining_usd}` : '— (нет ключа)'}</span></div>
+                    <div class="stapi-kpi"><span class="stapi-kpi-label">Траты / темп ключа</span><span class="stapi-kpi-val">${bal.used_usd !== null ? `$${bal.used_usd.toFixed(2)}` : '—'}${bal.burn_rate_per_hour !== null ? ` (~$${bal.burn_rate_per_hour}/ч)` : ''}</span></div>
+                    <div class="stapi-kpi"><span class="stapi-kpi-label">Моделей в каталоге</span><span class="stapi-kpi-val">${cat.tracked_count ?? cat.v1_count ?? '—'}</span></div>
+                    <div class="stapi-kpi"><span class="stapi-kpi-label">До сброса (00:00 UTC)</span><span class="stapi-kpi-val">${escapeHtml(pools.resetCountdown || '—')}</span></div>
                 </div>
-                <div class="stapi-tags">
-                    <span class="stapi-note"><b>$85-пул:</b></span> ${poolBadge(pools.pool85)}
-                    <span class="stapi-note"><b>100M-пул:</b></span> ${poolBadge(pools.pool100)}
-                </div>
+                <div class="stapi-tags"><span class="stapi-note"><b>$85-пул:</b></span> ${poolBadge(pools.pool85)} <span class="stapi-note"><b>100M-пул:</b></span> ${poolBadge(pools.pool100)}</div>
                 <div class="stapi-tags">${diffHtml}</div>
             </div>
-
             <div class="stapi-card">
-                <div class="stapi-card-title">
-                    <span>Логи БД</span>
-                    <div class="stapi-btn-row">
-                        <button type="button" class="stapi-btn sm ${logWindow === '3h' ? 'primary' : ''}" data-stapi-logwin="3h">3ч</button>
-                        <button type="button" class="stapi-btn sm ${logWindow === '24h' ? 'primary' : ''}" data-stapi-logwin="24h">24ч</button>
-                    </div>
-                </div>
+                <div class="stapi-card-title"><span>Логи БД</span><div class="stapi-btn-row"><button type="button" class="stapi-btn sm ${logWindow === '3h' ? 'primary' : ''}" data-stapi-logwin="3h">3ч</button><button type="button" class="stapi-btn sm ${logWindow === '24h' ? 'primary' : ''}" data-stapi-logwin="24h">24ч</button></div></div>
                 ${logsHtml}
             </div>`;
     }
 
     function renderForensicsTab() {
         const budgetEl = document.getElementById('stapi-forensics-budget');
-        if (budgetEl) {
-            const maxB = Number(getSettings().maxBudgetUsd) || 25;
-            budgetEl.textContent = `Сессия: $${sessionSpentUsd.toFixed(4)} / $${maxB}`;
-        }
-
+        if (budgetEl) budgetEl.textContent = `Сессия: $${sessionSpentUsd.toFixed(4)} / $${Number(getSettings().maxBudgetUsd) || 25}`;
         const chipsWrap = document.getElementById('stapi-quick-chips');
         if (chipsWrap && !chipsWrap.dataset.rendered) {
             chipsWrap.dataset.rendered = '1';
-            chipsWrap.innerHTML = QUICK_PICK_MODELS.map((m) =>
-                `<button type="button" class="stapi-chip" data-stapi-pick="${escapeHtml(m)}">${escapeHtml(m)}</button>`,
-            ).join('');
+            chipsWrap.innerHTML = QUICK_PICK_MODELS.map((m) => `<button type="button" class="stapi-chip" data-stapi-pick="${escapeHtml(m)}">${escapeHtml(m)}</button>`).join('');
         }
-
-        // Populate datalist from catalog snapshot for instant model search
         const dl = document.getElementById('stapi-catalog-datalist');
         const snap = getSettings().lastCatalogSnapshot;
         if (dl && snap && typeof snap === 'object') {
             const keys = Object.keys(snap).sort();
-            if (dl.children.length !== keys.length) {
-                dl.innerHTML = keys.map((k) => `<option value="${escapeHtml(k)}"></option>`).join('');
-            }
+            if (dl.children.length !== keys.length) dl.innerHTML = keys.map((k) => `<option value="${escapeHtml(k)}"></option>`).join('');
         }
-
         const resWrap = document.getElementById('stapi-forensics-results');
         if (!resWrap) return;
         const list = sessionProbes.length ? sessionProbes : (getSettings().lastProbeResult ? [getSettings().lastProbeResult] : []);
-        if (!list.length) {
-            resWrap.innerHTML = '<div class="stapi-card"><div class="stapi-note">Выберите модель выше и запустите <b>⚡ Quick SSE</b>, <b>🛂 Full E1 (Cutoff)</b> или <b>👁️ Vision E3</b>. Все результаты попадают в экспорт JSON.</div></div>';
-            return;
+        resWrap.innerHTML = list.length
+            ? list.map((p) => renderProbeCard(p)).join('')
+            : '<div class="stapi-card"><div class="stapi-note">Выберите модель и запустите <b>⚡ Quick SSE</b>, <b>🛂 Full E1</b> или <b>👁️ Vision E3</b>.</div></div>';
+    }
+
+    function renderGuardTab() {
+        const s = getSettings();
+        const g = s.guard;
+        const ctx = getCtx();
+        const profiles = ctx?.extensionSettings?.connectionManager?.profiles || [];
+        const { model, profile } = getActiveConnectionInfo();
+
+        const setChecked = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+
+        setChecked('stapi-g-enabled', g.enabled);
+        setVal('stapi-g-noimg', g.noImgMode);
+        setVal('stapi-g-ctx', g.contextMode);
+        setVal('stapi-g-bl', g.blacklistMode);
+        setVal('stapi-g-pool', g.burnedPoolMode);
+        setChecked('stapi-g-fake200', g.fake200Catcher);
+        setChecked('stapi-g-autofb', g.autoFallback);
+
+        const fbSel = document.getElementById('stapi-g-fallback');
+        if (fbSel) {
+            const names = profiles.map((p) => p.name).filter(Boolean);
+            if (!names.includes(g.fallbackProfile) && g.fallbackProfile) names.unshift(g.fallbackProfile);
+            fbSel.innerHTML = names.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('')
+                || '<option value="Normal">Normal</option>';
+            fbSel.value = g.fallbackProfile || names[0] || 'Normal';
         }
-        resWrap.innerHTML = list.map((p) => renderProbeCard(p)).join('');
+
+        const activeEl = document.getElementById('stapi-g-active-info');
+        if (activeEl) {
+            const adv = MODEL_ADVISORY[model];
+            activeEl.innerHTML = `Активный профиль: <b>${escapeHtml(profile?.name || '—')}</b> (<code>${escapeHtml(model || '—')}</code>)`
+                + (adv ? ` · Потолок: <b>${Math.round((adv.maxCtx || 0) / 1000) || '—'}k</b> · ${adv.noImg ? '<span class="stapi-badge warn">NO IMG</span>' : '<span class="stapi-badge ok">Vision OK</span>'}` : '');
+        }
+
+        const logWrap = document.getElementById('stapi-guard-log');
+        if (logWrap) {
+            logWrap.innerHTML = guardEvents.length
+                ? guardEvents.map((e) => `<div class="stapi-log-item ${e.level}"><b>[${escapeHtml(e.ts)}] ${escapeHtml(e.title)}</b><span>${escapeHtml(e.detail)}</span></div>`).join('')
+                : '<div class="stapi-note">Пока тихо — инцидентов и срабатываний защиты в этой сессии не было.</div>';
+        }
     }
 
     function renderProfilesTab() {
@@ -1520,19 +1590,17 @@
         const cm = ctx?.extensionSettings?.connectionManager || {};
         const profiles = Array.isArray(cm.profiles) ? cm.profiles : [];
         const selectedId = cm.selectedProfile || '';
-
         const stapiProfiles = profiles.filter((p) => String(p?.['api-url'] || '').includes('stapi') || p?.api === 'custom');
         const listToShow = stapiProfiles.length ? stapiProfiles : profiles;
 
         if (!listToShow.length) {
-            container.innerHTML = '<div class="stapi-card"><div class="stapi-note">Профили в Connection Manager не найдены.</div></div>';
+            container.innerHTML = '<div class="stapi-card"><div class="stapi-note">Профили не найдены.</div></div>';
             return;
         }
 
         const itemsHtml = listToShow.map((p) => {
             const { adv, badges } = auditProfileStatic(p);
             const isSel = p.id === selectedId;
-            const badgeStr = badges.map((b) => `<span class="stapi-badge ${b.cls}">${escapeHtml(b.text)}</span>`).join('');
             return `
                 <div class="stapi-prof-item ${isSel ? 'active-prof' : ''}">
                     <div class="stapi-prof-head">
@@ -1543,52 +1611,41 @@
                         </div>
                     </div>
                     <div class="stapi-prof-model">${escapeHtml(p.model || '—')} · ${escapeHtml(p.preset || 'без пресета')}</div>
-                    <div class="stapi-tags">${badgeStr}</div>
+                    <div class="stapi-tags">${badges.map((b) => `<span class="stapi-badge ${b.cls}">${escapeHtml(b.text)}</span>`).join('')}</div>
                     ${adv?.note ? `<div class="stapi-note">${escapeHtml(adv.note)}</div>` : ''}
                 </div>`;
         }).join('');
 
-        container.innerHTML = `
-            <div class="stapi-card">
-                <div class="stapi-card-title"><span>Профили Neconyan (${listToShow.length})</span><span class="stapi-note">Нативный бэкенд</span></div>
-                <div class="stapi-note">⚡ <b>Тест профиля</b> прогоняет Quick Test через реальный профиль Neconyan (проверяет <code>custom-exclude-body</code> и пресет, не требует ключа в расширении).</div>
-                ${itemsHtml}
-            </div>`;
+        container.innerHTML = `<div class="stapi-card"><div class="stapi-card-title"><span>Профили Neconyan (${listToShow.length})</span><span class="stapi-note">Нативный бэкенд</span></div>${itemsHtml}</div>`;
     }
 
     function renderSettingsTab() {
         const s = getSettings();
-        const key = loadApiKey();
         const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
         setVal('stapi-inp-gateway', s.gatewayUrl || 'https://stapi.pw');
         setVal('stapi-sel-cors', s.corsMode || 'auto');
         setVal('stapi-inp-budget', String(s.maxBudgetUsd ?? 25));
-        setVal('stapi-inp-key', key);
+        setVal('stapi-inp-key', loadApiKey());
         const remChk = document.getElementById('stapi-chk-remember');
         if (remChk) remChk.checked = Boolean(s.rememberKeyLocal);
     }
 
     function buildExportPayload() {
         const s = getSettings();
-        const key = loadApiKey();
-        const payload = {
+        return sanitizeObj({
             exported_at_utc: new Date().toISOString(),
             tool: `STAPI-Sentinel-Neconyan-v${VERSION}`,
             session_spent_usd: sessionSpentUsd,
+            guard_settings: s.guard,
+            guard_events: guardEvents,
             timeline_ground_truth_ref: TIMELINE_GROUND_TRUTH,
             status_report: window.__stapiSentinelLastFullReport || s.lastStatusReport || null,
             probes: sessionProbes.length ? sessionProbes : (s.lastProbeResult ? [s.lastProbeResult] : []),
-        };
-        return sanitizeObj(payload, key);
+        }, loadApiKey());
     }
 
     async function copyTextSafely(text) {
-        try {
-            if (navigator.clipboard?.writeText) {
-                await navigator.clipboard.writeText(text);
-                return true;
-            }
-        } catch (_) { /* fallback */ }
+        try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } } catch (_) { /* fallback */ }
         try {
             const ta = document.createElement('textarea');
             ta.value = text;
@@ -1605,14 +1662,11 @@
 
     function switchTab(tabName) {
         activeTab = tabName;
-        document.querySelectorAll('#stapi-sentinel-modal .stapi-tab-btn').forEach((btn) => {
-            btn.classList.toggle('active', btn.dataset.stapiTab === tabName);
-        });
-        document.querySelectorAll('#stapi-sentinel-modal .stapi-panel').forEach((p) => {
-            p.classList.toggle('active', p.dataset.stapiPanel === tabName);
-        });
+        document.querySelectorAll('#stapi-sentinel-modal .stapi-tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.stapiTab === tabName));
+        document.querySelectorAll('#stapi-sentinel-modal .stapi-panel').forEach((p) => p.classList.toggle('active', p.dataset.stapiPanel === tabName));
         if (tabName === 'status') renderStatusTab();
         if (tabName === 'forensics') renderForensicsTab();
+        if (tabName === 'guard') renderGuardTab();
         if (tabName === 'profiles') renderProfilesTab();
         if (tabName === 'settings') renderSettingsTab();
     }
@@ -1625,15 +1679,12 @@
     }
 
     function closeModal() {
-        const modal = document.getElementById('stapi-sentinel-modal');
-        if (modal) modal.classList.remove('open');
+        document.getElementById('stapi-sentinel-modal')?.classList.remove('open');
     }
 
     function setBusyUi(busy, label = '') {
         isBusy = busy;
-        document.querySelectorAll('#stapi-sentinel-modal [data-stapi-run], #stapi-btn-refresh').forEach((b) => {
-            b.disabled = busy;
-        });
+        document.querySelectorAll('#stapi-sentinel-modal [data-stapi-run], #stapi-btn-refresh').forEach((b) => { b.disabled = busy; });
         const statusEl = document.getElementById('stapi-forensics-busy');
         if (statusEl) statusEl.textContent = busy ? `⏳ ${label || 'Выполняю запрос...'}` : '';
     }
@@ -1660,12 +1711,9 @@
         if (isBusy) return;
         const inp = document.getElementById('stapi-inp-model');
         const model = String(modelOverride || inp?.value || '').trim();
-        if (!model) {
-            toast('Введите или выберите модель', 'warning');
-            return;
-        }
+        if (!model) { toast('Введите или выберите модель', 'warning'); return; }
         if (inp && modelOverride) inp.value = modelOverride;
-        const labels = { quick: `Quick SSE → ${model}`, e1: `Full E1 Passport → ${model}`, vision: `Vision E3 → ${model}` };
+        const labels = { quick: `Quick SSE → ${model}`, e1: `Full E1 → ${model}`, vision: `Vision E3 → ${model}` };
         setBusyUi(true, labels[kind] || model);
         try {
             const rec = await runDirectProbe(kind, model);
@@ -1687,28 +1735,22 @@
         const key = loadApiKey();
         if (out) out.textContent = 'Проверяю рабочие эндпоинты stapi.pw...';
         const authHdr = key ? { Authorization: `Bearer ${key}` } : {};
-        const checks = [
-            key
-                ? smartFetch(`${gw}/v1/models`, { headers: authHdr, corsModeOverride: 'direct', timeoutMs: 10000 })
-                : Promise.resolve({ ok: false, error: 'нужен ключ' }),
-            key
-                ? smartFetch(`${gw}/v1/dashboard/billing/usage`, { headers: authHdr, corsModeOverride: 'direct', timeoutMs: 10000 })
-                : Promise.resolve({ ok: false, error: 'нужен ключ' }),
+        const [m, b, sd, sp] = await Promise.all([
+            key ? smartFetch(`${gw}/v1/models`, { headers: authHdr, corsModeOverride: 'direct', timeoutMs: 10000 }) : Promise.resolve({ ok: false, error: 'нужен ключ' }),
+            key ? smartFetch(`${gw}/v1/dashboard/billing/usage`, { headers: authHdr, corsModeOverride: 'direct', timeoutMs: 10000 }) : Promise.resolve({ ok: false, error: 'нужен ключ' }),
             smartFetch(`${gw}/api/status`, { corsModeOverride: 'direct', timeoutMs: 8000 }),
             smartFetch(`${gw}/api/status`, { corsModeOverride: 'proxy', timeoutMs: 8000 }),
-        ];
-        const [m, b, sd, sp] = await Promise.all(checks);
+        ]);
         const fmt = (r) => r.ok ? `OK HTTP ${r.status} (${r.elapsed_ms}ms)` : `FAIL (${r.error})`;
-        const lines = [
-            `Direct /v1/models:          ${fmt(m)}`,
-            `Direct /v1/billing/usage:   ${fmt(b)}`,
-            `Direct /api/status (доп.):  ${fmt(sd)}`,
-            `Neconyan /proxy/ (опция):   ${fmt(sp)}`,
-            m.ok && b.ok
-                ? '-> Отлично! Все рабочие эндпоинты (баланс, каталог, логи, E1 SSE, Vision) работают Direct.'
-                : '-> Введите ST-API ключ выше и нажмите «Сохранить», чтобы проверить /v1/*.',
-        ];
-        if (out) out.textContent = lines.join('\n');
+        if (out) {
+            out.textContent = [
+                `Direct /v1/models:          ${fmt(m)}`,
+                `Direct /v1/billing/usage:   ${fmt(b)}`,
+                `Direct /api/status (доп.):  ${fmt(sd)}`,
+                `Neconyan /proxy/ (опция):   ${fmt(sp)}`,
+                m.ok && b.ok ? '-> Все рабочие эндпоинты (баланс, каталог, логи, E1 SSE, Vision) работают Direct.' : '-> Введите ST-API ключ выше и нажмите «Сохранить».',
+            ].join('\n');
+        }
     }
 
     function mountUI() {
@@ -1728,7 +1770,7 @@
                                 <div class="stapi-ext-mini" id="stapi-ext-mini-text">Готов к работе.</div>
                                 <div class="stapi-btn-row">
                                     <button type="button" class="stapi-btn primary sm" id="stapi-ext-open-btn">🛡️ Панель</button>
-                                    <button type="button" class="stapi-btn sm" id="stapi-ext-forensics-btn">🔬 Форензика</button>
+                                    <button type="button" class="stapi-btn sm" id="stapi-ext-guard-btn">🔒 Защита</button>
                                     <button type="button" class="stapi-btn sm" id="stapi-ext-status-btn">🔄 Срез $0</button>
                                 </div>
                             </div>
@@ -1736,14 +1778,32 @@
                     </div>`;
                 host.appendChild(drawer);
                 document.getElementById('stapi-ext-open-btn')?.addEventListener('click', () => openModal('status'));
-                document.getElementById('stapi-ext-forensics-btn')?.addEventListener('click', () => openModal('forensics'));
-                document.getElementById('stapi-ext-status-btn')?.addEventListener('click', async () => {
-                    openModal('status');
-                    await handleRefreshStatus();
-                });
+                document.getElementById('stapi-ext-guard-btn')?.addEventListener('click', () => openModal('guard'));
+                document.getElementById('stapi-ext-status-btn')?.addEventListener('click', async () => { openModal('status'); await handleRefreshStatus(); });
             }
         }
 
+        // Floating Fallback Banner
+        if (!document.getElementById('stapi-fallback-bar')) {
+            const bar = document.createElement('div');
+            bar.id = 'stapi-fallback-bar';
+            bar.innerHTML = `
+                <div class="stapi-fb-head">
+                    <span id="stapi-fb-title">🛡️ Пойман сбой прокси</span>
+                    <button type="button" class="stapi-btn sm" id="stapi-fb-close" style="min-height:28px;padding:2px 8px;">✕</button>
+                </div>
+                <div class="stapi-fb-detail" id="stapi-fb-detail"></div>
+                <div class="stapi-btn-row">
+                    <button type="button" class="stapi-btn sm primary" id="stapi-fb-retry">🔄 На резерв</button>
+                    <button type="button" class="stapi-btn sm danger" id="stapi-fb-del">🗑️ Удалить сбой</button>
+                </div>`;
+            document.body.appendChild(bar);
+            document.getElementById('stapi-fb-close')?.addEventListener('click', hideFallbackBanner);
+            document.getElementById('stapi-fb-retry')?.addEventListener('click', () => executeFallbackAction(true));
+            document.getElementById('stapi-fb-del')?.addEventListener('click', () => executeFallbackAction(false));
+        }
+
+        // Fullscreen Modal
         if (!document.getElementById('stapi-sentinel-modal')) {
             const modal = document.createElement('div');
             modal.id = 'stapi-sentinel-modal';
@@ -1751,13 +1811,14 @@
                 <div class="stapi-header">
                     <div class="stapi-title-wrap">
                         <div class="stapi-title">🛡️ ST-API Sentinel</div>
-                        <div class="stapi-subtitle">v${VERSION} · Статус · E1 SSE · Vision · Профили</div>
+                        <div class="stapi-subtitle">v${VERSION} · Статус · Форензика · Активная защита</div>
                     </div>
                     <button type="button" class="stapi-close-btn" id="stapi-modal-close" aria-label="Закрыть">✕</button>
                 </div>
                 <div class="stapi-tabs">
                     <button type="button" class="stapi-tab-btn active" data-stapi-tab="status">Статус $0</button>
                     <button type="button" class="stapi-tab-btn" data-stapi-tab="forensics">Форензика</button>
+                    <button type="button" class="stapi-tab-btn" data-stapi-tab="guard">Защита</button>
                     <button type="button" class="stapi-tab-btn" data-stapi-tab="profiles">Профили</button>
                     <button type="button" class="stapi-tab-btn" data-stapi-tab="settings">Настройки</button>
                 </div>
@@ -1774,8 +1835,8 @@
                                 <span class="stapi-badge muted" id="stapi-forensics-budget">Сессия: $0 / $25</span>
                             </div>
                             <div class="stapi-field">
-                                <label for="stapi-inp-model">Модель stapi.pw (или выберите чип ниже)</label>
-                                <input id="stapi-inp-model" class="stapi-input" list="stapi-catalog-datalist" placeholder="Например: kimi-k3.1-pro" autocomplete="off" />
+                                <label for="stapi-inp-model">Модель stapi.pw</label>
+                                <input id="stapi-inp-model" class="stapi-input" list="stapi-catalog-datalist" placeholder="Например: gemini-4-hydrogen-Uncut" autocomplete="off" />
                                 <datalist id="stapi-catalog-datalist"></datalist>
                             </div>
                             <div class="stapi-chips" id="stapi-quick-chips"></div>
@@ -1789,13 +1850,78 @@
                         <div id="stapi-forensics-results"></div>
                     </div>
 
+                    <div class="stapi-panel" data-stapi-panel="guard">
+                        <div class="stapi-card">
+                            <div class="stapi-card-title"><span>Активная защита хоста (Pre-Flight & Live)</span></div>
+                            <div class="stapi-note" id="stapi-g-active-info"></div>
+                            <label class="stapi-check-row">
+                                <input id="stapi-g-enabled" type="checkbox" />
+                                <span><b>Включить ST-API Guard</b> (работает только на stapi.pw, не трогает фоновые quiet-запросы)</span>
+                            </label>
+                            <div class="stapi-grid-2">
+                                <div class="stapi-field">
+                                    <label for="stapi-g-noimg">🖼️ NO-IMG модели (Claude/GLM/MiniMax/DS)</label>
+                                    <select id="stapi-g-noimg" class="stapi-select">
+                                        <option value="strip">Вырезать картинки (реком.)</option>
+                                        <option value="abort">Блокировать отправку</option>
+                                        <option value="off">Выкл</option>
+                                    </select>
+                                </div>
+                                <div class="stapi-field">
+                                    <label for="stapi-g-ctx">📏 Потолок контекста модели</label>
+                                    <select id="stapi-g-ctx" class="stapi-select">
+                                        <option value="warn">Предупреждать</option>
+                                        <option value="abort">Блокировать</option>
+                                        <option value="off">Выкл</option>
+                                    </select>
+                                </div>
+                                <div class="stapi-field">
+                                    <label for="stapi-g-bl">🚫 Чёрный список (BlazeAPI/подмены)</label>
+                                    <select id="stapi-g-bl" class="stapi-select">
+                                        <option value="warn">Предупреждать</option>
+                                        <option value="abort">Блокировать</option>
+                                        <option value="off">Выкл</option>
+                                    </select>
+                                </div>
+                                <div class="stapi-field">
+                                    <label for="stapi-g-pool">🔥 Сгоревший пул ($85 / 100M)</label>
+                                    <select id="stapi-g-pool" class="stapi-select">
+                                        <option value="warn">Предупреждать</option>
+                                        <option value="abort">Блокировать</option>
+                                        <option value="off">Выкл</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <label class="stapi-check-row">
+                                <input id="stapi-g-fake200" type="checkbox" />
+                                <span>🚑 Ловить фейк-200 / пустые ответы и показывать плашку Fallback</span>
+                            </label>
+                            <div class="stapi-field">
+                                <label for="stapi-g-fallback">Резервный профиль для Fallback (24/7)</label>
+                                <select id="stapi-g-fallback" class="stapi-select"></select>
+                            </div>
+                            <label class="stapi-check-row">
+                                <input id="stapi-g-autofb" type="checkbox" />
+                                <span>⚡ Авто-Fallback без подтверждения (макс. 1 повтор на ход)</span>
+                            </label>
+                            <div class="stapi-btn-row">
+                                <button type="button" class="stapi-btn primary sm" id="stapi-btn-save-guard">💾 Сохранить защиту</button>
+                                <button type="button" class="stapi-btn sm" id="stapi-btn-clear-glog">Очистить журнал</button>
+                            </div>
+                        </div>
+                        <div class="stapi-card">
+                            <div class="stapi-card-title"><span>Журнал срабатываний защиты</span></div>
+                            <div id="stapi-guard-log" style="display:flex;flex-direction:column;gap:6px;"></div>
+                        </div>
+                    </div>
+
                     <div class="stapi-panel" data-stapi-panel="profiles">
                         <div id="stapi-profiles-content"></div>
                     </div>
 
                     <div class="stapi-panel" data-stapi-panel="settings">
                         <div class="stapi-card">
-                            <div class="stapi-card-title"><span>Подключение и лимит бюджета</span></div>
+                            <div class="stapi-card-title"><span>Подключение и бюджет</span></div>
                             <div class="stapi-field">
                                 <label for="stapi-inp-gateway">Шлюз (Gateway URL)</label>
                                 <input id="stapi-inp-gateway" class="stapi-input" type="text" placeholder="https://stapi.pw" />
@@ -1815,7 +1941,7 @@
                                 </div>
                             </div>
                             <div class="stapi-field">
-                                <label for="stapi-inp-key">ST-API ключ (для баланса, логов, E1 SSE, Vision)</label>
+                                <label for="stapi-inp-key">ST-API ключ</label>
                                 <input id="stapi-inp-key" class="stapi-input" type="password" placeholder="sk-..." autocomplete="off" />
                             </div>
                             <label class="stapi-check-row">
@@ -1829,7 +1955,6 @@
                             </div>
                             <pre class="stapi-pre" id="stapi-cors-diag-out">Нажмите «Тест связи ($0)» для проверки эндпоинтов.</pre>
                         </div>
-
                         <div class="stapi-card">
                             <div class="stapi-card-title"><span>Экспорт отчёта (sk-***REDACTED***)</span></div>
                             <div class="stapi-btn-row">
@@ -1854,11 +1979,7 @@
                 if (winBtn) { logWindow = winBtn.dataset.stapiLogwin; renderStatusTab(); return; }
 
                 const pickChip = ev.target.closest('[data-stapi-pick]');
-                if (pickChip) {
-                    const inp = document.getElementById('stapi-inp-model');
-                    if (inp) inp.value = pickChip.dataset.stapiPick;
-                    return;
-                }
+                if (pickChip) { const inp = document.getElementById('stapi-inp-model'); if (inp) inp.value = pickChip.dataset.stapiPick; return; }
 
                 const runBtn = ev.target.closest('[data-stapi-run]');
                 if (runBtn) { await handleDirectRun(runBtn.dataset.stapiRun); return; }
@@ -1868,9 +1989,7 @@
                     try {
                         const res = await createNeconyanProfileFromModel(createBtn.dataset.stapiCreateProf);
                         if (res) toast(`${res.updated ? 'Обновлён' : 'Создан'} профиль: ${res.name}`, 'success');
-                    } catch (err) {
-                        toast(`Ошибка создания профиля: ${err?.message || err}`, 'error');
-                    }
+                    } catch (err) { toast(`Ошибка: ${err?.message || err}`, 'error'); }
                     return;
                 }
 
@@ -1895,14 +2014,32 @@
                         const ok = res.summary.diagnosis === 'OK' && res.summary.canary_ok && res.summary.math_ok;
                         toast(`${res.profile_name}: ${res.summary.diagnosis}`, ok ? 'success' : 'warning');
                         switchTab('forensics');
-                    } catch (err) {
-                        toast(`Сбой теста: ${err?.message || err}`, 'error');
-                    } finally {
-                        setBusyUi(false);
-                        renderProfilesTab();
-                        renderForensicsTab();
-                    }
+                    } catch (err) { toast(`Сбой: ${err?.message || err}`, 'error'); }
+                    finally { setBusyUi(false); renderProfilesTab(); renderForensicsTab(); }
                 }
+            });
+
+            document.getElementById('stapi-btn-save-guard')?.addEventListener('click', () => {
+                const s = getSettings();
+                s.guard = {
+                    enabled: Boolean(document.getElementById('stapi-g-enabled')?.checked),
+                    noImgMode: document.getElementById('stapi-g-noimg')?.value || 'strip',
+                    contextMode: document.getElementById('stapi-g-ctx')?.value || 'warn',
+                    blacklistMode: document.getElementById('stapi-g-bl')?.value || 'warn',
+                    burnedPoolMode: document.getElementById('stapi-g-pool')?.value || 'warn',
+                    fake200Catcher: Boolean(document.getElementById('stapi-g-fake200')?.checked),
+                    autoFallback: Boolean(document.getElementById('stapi-g-autofb')?.checked),
+                    fallbackProfile: document.getElementById('stapi-g-fallback')?.value || 'Normal',
+                };
+                saveSettings();
+                updateDrawerMini();
+                toast('Настройки защиты сохранены', 'success');
+            });
+
+            document.getElementById('stapi-btn-clear-glog')?.addEventListener('click', () => {
+                guardEvents = [];
+                renderGuardTab();
+                toast('Журнал защиты очищен', 'info');
             });
 
             document.getElementById('stapi-btn-save-cfg')?.addEventListener('click', () => {
@@ -1911,44 +2048,27 @@
                 s.corsMode = document.getElementById('stapi-sel-cors')?.value || 'auto';
                 const maxB = Number(document.getElementById('stapi-inp-budget')?.value);
                 if (Number.isFinite(maxB) && maxB >= 1) s.maxBudgetUsd = maxB;
-                const keyVal = document.getElementById('stapi-inp-key')?.value || '';
-                const rem = Boolean(document.getElementById('stapi-chk-remember')?.checked);
-                setApiKey(keyVal, rem);
+                setApiKey(document.getElementById('stapi-inp-key')?.value || '', Boolean(document.getElementById('stapi-chk-remember')?.checked));
                 saveSettings();
                 toast('Настройки сохранены', 'success');
             });
 
-            document.getElementById('stapi-btn-clear-key')?.addEventListener('click', () => {
-                setApiKey('', false);
-                renderSettingsTab();
-                toast('Ключ очищен', 'info');
-            });
-
+            document.getElementById('stapi-btn-clear-key')?.addEventListener('click', () => { setApiKey('', false); renderSettingsTab(); toast('Ключ очищен', 'info'); });
             document.getElementById('stapi-btn-clear-probes')?.addEventListener('click', () => {
-                sessionProbes = [];
-                sessionSpentUsd = 0;
-                const s = getSettings();
-                s.lastProbeResult = null;
-                saveSettings();
-                renderForensicsTab();
-                updateDrawerMini();
-                toast('История проб очищена', 'info');
+                sessionProbes = []; sessionSpentUsd = 0;
+                const s = getSettings(); s.lastProbeResult = null; saveSettings();
+                renderForensicsTab(); updateDrawerMini(); toast('История проб очищена', 'info');
             });
-
             document.getElementById('stapi-btn-copy-json')?.addEventListener('click', async () => {
-                const jsonStr = JSON.stringify(buildExportPayload(), null, 2);
-                const ok = await copyTextSafely(jsonStr);
-                toast(ok ? 'Очищенный JSON скопирован!' : 'Не удалось скопировать — нажмите «Скачать JSON»', ok ? 'success' : 'warning');
+                const ok = await copyTextSafely(JSON.stringify(buildExportPayload(), null, 2));
+                toast(ok ? 'Очищенный JSON скопирован!' : 'Используйте «Скачать JSON»', ok ? 'success' : 'warning');
             });
-
             document.getElementById('stapi-btn-dl-json')?.addEventListener('click', () => {
-                const jsonStr = JSON.stringify(buildExportPayload(), null, 2);
-                const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+                const blob = new Blob([JSON.stringify(buildExportPayload(), null, 2)], { type: 'application/json;charset=utf-8' });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
-                const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
                 a.href = url;
-                a.download = `stapi_sentinel_${ts}.json`;
+                a.download = `stapi_sentinel_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
@@ -1960,40 +2080,28 @@
         updateDrawerMini();
     }
 
-    function registerSlashCommands() {
+    function registerHooksAndCommands() {
         const ctx = getCtx();
-        if (!ctx?.SlashCommandParser?.addCommandObject || !ctx?.SlashCommand?.fromProps) return;
-        try {
-            ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
-                name: 'stapi',
-                callback: () => { openModal('status'); return ''; },
-                helpString: 'Открыть панель ST-API Sentinel.',
-            }));
-            ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
-                name: 'stapi-status',
-                callback: async () => { openModal('status'); await handleRefreshStatus(); return ''; },
-                helpString: 'Открыть ST-API Sentinel и обновить статус ($0.00).',
-            }));
-            ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
-                name: 'stapi-e1',
-                callback: async (_args, model) => {
-                    openModal('forensics');
-                    if (String(model || '').trim()) await handleDirectRun('e1', String(model).trim());
-                    return '';
-                },
-                helpString: 'Запустить Full E1 Passport (cutoff 2025-2026) для указанной модели.',
-            }));
-            ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
-                name: 'stapi-vision',
-                callback: async (_args, model) => {
-                    openModal('forensics');
-                    if (String(model || '').trim()) await handleDirectRun('vision', String(model).trim());
-                    return '';
-                },
-                helpString: 'Запустить Vision E3 + Tools (<canvas> PNG) для указанной модели.',
-            }));
-        } catch (err) {
-            console.warn('[ST-API Sentinel] Slash command registration skipped:', err);
+        if (!ctx) return;
+
+        if (ctx.eventSource && ctx.eventTypes) {
+            if (ctx.eventTypes.CHAT_COMPLETION_PROMPT_READY) {
+                ctx.eventSource.on(ctx.eventTypes.CHAT_COMPLETION_PROMPT_READY, handlePromptReady);
+            }
+            if (ctx.eventTypes.MESSAGE_RECEIVED) {
+                ctx.eventSource.on(ctx.eventTypes.MESSAGE_RECEIVED, handleMessageReceived);
+            }
+        }
+
+        if (ctx.SlashCommandParser?.addCommandObject && ctx.SlashCommand?.fromProps) {
+            const addCmd = (name, callback, helpString) => {
+                try { ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({ name, callback, helpString })); } catch (_) { /* ignore */ }
+            };
+            addCmd('stapi', () => { openModal('status'); return ''; }, 'Открыть панель ST-API Sentinel.');
+            addCmd('stapi-guard', () => { openModal('guard'); return ''; }, 'Открыть вкладку активной защиты ST-API Sentinel.');
+            addCmd('stapi-status', async () => { openModal('status'); await handleRefreshStatus(); return ''; }, 'Снять срез статуса ST-API ($0.00).');
+            addCmd('stapi-e1', async (_a, m) => { openModal('forensics'); if (String(m || '').trim()) await handleDirectRun('e1', String(m).trim()); return ''; }, 'Full E1 Passport для модели.');
+            addCmd('stapi-vision', async (_a, m) => { openModal('forensics'); if (String(m || '').trim()) await handleDirectRun('vision', String(m).trim()); return ''; }, 'Vision E3 + Tools для модели.');
         }
     }
 
@@ -2004,20 +2112,15 @@
         getSettings();
         loadApiKey();
         mountUI();
-        registerSlashCommands();
+        registerHooksAndCommands();
         console.log(`[ST-API Sentinel] v${VERSION} loaded.`);
     }
 
     const boot = () => {
         const ctx = getCtx();
-        if (ctx?.eventSource && ctx?.eventTypes?.APP_READY) {
-            ctx.eventSource.on(ctx.eventTypes.APP_READY, init);
-        }
-        if (document.getElementById('extensions_settings2') || document.getElementById('extensions_settings')) {
-            init();
-        } else {
-            setTimeout(init, 2000);
-        }
+        if (ctx?.eventSource && ctx?.eventTypes?.APP_READY) ctx.eventSource.on(ctx.eventTypes.APP_READY, init);
+        if (document.getElementById('extensions_settings2') || document.getElementById('extensions_settings')) init();
+        else setTimeout(init, 2000);
     };
 
     if (window.jQuery) window.jQuery(boot);
