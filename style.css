@@ -18,6 +18,45 @@
     opacity: 0.85;
 }
 
+/* Floating non-blocking Fallback banner above chat input */
+#stapi-fallback-bar {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    z-index: 20400;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 11px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 110, 110, 0.55);
+    background: rgba(24, 14, 18, 0.94);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #fff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+#stapi-fallback-bar.open {
+    display: flex;
+}
+
+.stapi-fb-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.stapi-fb-detail {
+    font-size: 12px;
+    opacity: 0.86;
+    line-height: 1.35;
+}
+
 /* Fullscreen mobile-first overlay modal */
 #stapi-sentinel-modal {
     position: fixed;
@@ -82,7 +121,7 @@
 
 .stapi-tabs {
     display: flex;
-    gap: 6px;
+    gap: 5px;
     padding: 8px 10px;
     border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
     background: rgba(0, 0, 0, 0.22);
@@ -93,7 +132,7 @@
 .stapi-tab-btn {
     flex: 1 0 auto;
     min-height: 36px;
-    padding: 6px 10px;
+    padding: 6px 9px;
     border-radius: 9px;
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
     background: rgba(255, 255, 255, 0.05);
@@ -204,6 +243,12 @@
     background: rgba(38, 194, 129, 0.28);
     color: #79f7c3;
     border-color: rgba(38, 194, 129, 0.45);
+}
+
+.stapi-btn.danger {
+    background: rgba(240, 71, 71, 0.26);
+    color: #ff9c9c;
+    border-color: rgba(240, 71, 71, 0.45);
 }
 
 .stapi-btn.sm {
@@ -347,6 +392,21 @@
 .stapi-tl-cell.ok { border-left-color: #5ef2b5; background: rgba(38, 194, 129, 0.12); }
 .stapi-tl-cell.unk { border-left-color: #9aa3b8; }
 .stapi-tl-cell.bad { border-left-color: #ff8a8a; background: rgba(240, 71, 71, 0.14); }
+
+.stapi-log-item {
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border-left: 3px solid rgba(255, 255, 255, 0.25);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.stapi-log-item.ok { border-left-color: #5ef2b5; }
+.stapi-log-item.warn { border-left-color: #ffd070; }
+.stapi-log-item.err { border-left-color: #ff8a8a; }
 
 .stapi-input,
 .stapi-select {
