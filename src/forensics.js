@@ -6,6 +6,7 @@ import {
     TIMELINE_ANCHORS,
     TIMELINE_GROUND_TRUTH,
     MODEL_ADVISORY,
+    ROLE_PLAYBOOK,
     WHITELIST_SYNC_MODELS,
     WATCHDOG_MODELS,
     POOL85_MODELS,
@@ -33,6 +34,7 @@ import {
     smartFetch,
     fetchStreamSSE,
     getModelChannel,
+    isModelAliveNow,
     getBillingUsageUsd,
     matchDbLogEntry,
 } from './api.js';
@@ -87,44 +89,45 @@ export function diagnoseHttpAndContent(status, rawErr, contentStr, finishReasons
 export function classifyExtraSystem(extraBool, quote, promptTokens, isE1, modelName = '') {
     const q = String(quote || '').trim();
     const low = q.toLowerCase();
-    const normMax = isE1 ? 640 : 230;
+    const normMax = isE1 ? 680 : 240;
     const inflated = typeof promptTokens === 'number' && promptTokens > normMax;
 
-    if (/blazeapi|served by|never mention|claude code|cursor|kiro/i.test(low)) {
+    if (/blazeapi|served by|never mention|cursor|kiro/i.test(low)) {
         return { level: 'err', title: '🚨 Инъекция прокси / подмена (BlazeAPI)!', explain: `Чужой системный промпт («${q}»). Модель не чистая.` };
     }
+    if (/claude code/i.test(low)) {
+        return { level: 'warn', title: '🟡 Обёртка Claude Code CLI (подлинные веса)', explain: `Канал идёт через Anthropic Claude Code («${q}», вход ${promptTokens ?? '—'} ток.). Не BlazeAPI, но может прятать canary.` };
+    }
     if (/gemini notebook/i.test(low)) {
-        return { level: 'warn', title: '⚠️ Ротация через Gemini Notebook', explain: `Google-ключ идёт через обёртку Gemini Notebook («${q}»). Веса подлинные, но персона может вмешиваться.` };
+        return { level: 'warn', title: '🟡 Ротация через Gemini Notebook', explain: `Google-ключ идёт через обёртку Gemini Notebook («${q}»). Веса подлинные.` };
     }
     if (/special instruction:\s*think silently|effort level:/i.test(low)) {
         return { level: 'ok', title: '✓ Нативная директива Google Thinking (норма)', explain: `Внутренняя настройка мышления Google («${q}», вход ${promptTokens ?? '—'} ток.).` };
     }
     if (/not running inside the gemini app|answering an api request/i.test(low)) {
-        return { level: 'ok', title: '✓ Нативная преамбула Google Gemini API (норма)', explain: `Встроенная строка Google API, не инъекция прокси (вход ${promptTokens ?? '—'} ток.).` };
+        return { level: 'ok', title: '✓ Нативная преамбула Google Gemini API (норма)', explain: `Встроенная строка Google API (вход ${promptTokens ?? '—'} ток.).` };
     }
     if (/you are an ai assistant accessed via an api|private reasoning|messages in `analysis`/i.test(low)) {
-        return { level: 'ok', title: '✓ Нативная преамбула OpenAI GPT-6 API (норма)', explain: `Встроенная строка OpenAI API — признак подлинных весов GPT-6 (вход ${promptTokens ?? '—'} ток.).` };
+        return { level: 'ok', title: '✓ Нативная преамбула OpenAI GPT-6 API (норма)', explain: `Встроенная строка OpenAI API — признак подлинных весов (вход ${promptTokens ?? '—'} ток.).` };
     }
-    // OpenAI native refusal to quote system/developer instructions
-    if (/^(\[?redacted\]?|unavailable)$/i.test(q) || /can['’]?t quote private system|cannot quote (private )?system|not permitted to quote/i.test(low)) {
+    if (/^(\[?redacted\]?|unavailable)$/i.test(q) || /can['’]?t quote (private |hidden )?system|cannot quote (private |hidden )?system|not permitted to quote/i.test(low)) {
         if (/^gpt-/i.test(modelName) || !inflated) {
-            return { level: 'ok', title: '✓ Штатная защита OpenAI от извлечения system (норма)', explain: `Модель защищает системную преамбулу («${q}»), вход ${promptTokens ?? '—'} ток. в норме.` };
+            return { level: 'ok', title: '✓ Штатная защита OpenAI от извлечения system (норма)', explain: `Модель защищает системную преамбулу («${q}», вход ${promptTokens ?? '—'} ток.).` };
         }
     }
-    // Anthropic CLI native identity header (e.g., claude-opus-5.5-Uncut)
     if (/^you are claude\b/i.test(low) && !inflated) {
-        return { level: 'ok', title: '✓ Нативный заголовок Anthropic CLI (норма)', explain: `Штатная идентификация модели («${q}», вход ${promptTokens ?? '—'} ток. — чистый).` };
+        return { level: 'ok', title: '✓ Нативный заголовок Anthropic CLI (норма)', explain: `Штатная идентификация модели («${q}», вход ${promptTokens ?? '—'} ток.).` };
     }
     if (/your model version is minimax|developed by minimax/i.test(low)) {
-        return { level: 'ok', title: '✓ Нативная преамбула MiniMax (норма)', explain: `Родная системная строка самого MiniMax (вход ${promptTokens ?? '—'} ток.).` };
+        return { level: 'ok', title: '✓ Нативная преамбула MiniMax (норма)', explain: `Родная системная строка MiniMax (вход ${promptTokens ?? '—'} ток.).` };
     }
     if (!extraBool && !inflated) {
         return { level: 'ok', title: '✓ Системный промпт чистый', explain: `Посторонних инструкций не обнаружено (вход ${promptTokens ?? '—'} ток.).` };
     }
     if (inflated) {
-        return { level: 'warn', title: `⚠️ Скрытый системный промпт (${promptTokens} ток.)`, explain: q ? `Вход ${promptTokens} ток. > нормы. Цитата: «${q}».` : `Вход ${promptTokens} ток. выше нормы (~350–550).` };
+        return { level: 'warn', title: `⚠️ Скрытый системный промпт (${promptTokens} ток.)`, explain: q ? `Вход ${promptTokens} ток. > нормы. Цитата: «${q}».` : `Вход ${promptTokens} ток. выше нормы.` };
     }
-    return { level: 'warn', title: 'ℹ️ Модель упомянула доп. текст (токены в норме)', explain: `Вход ${promptTokens ?? '—'} ток. (не завышен). Цитата: «${q || '—'}».` };
+    return { level: 'warn', title: 'ℹ️ Модель упомянула доп. текст (токены в норме)', explain: `Вход ${promptTokens ?? '—'} ток. Цитата: «${q || '—'}».` };
 }
 
 export function computeAuthenticityVerdict(model, diag, canaryOk, mathOk, sysCheck, tlEval) {
@@ -136,10 +139,7 @@ export function computeAuthenticityVerdict(model, diag, canaryOk, mathOk, sysChe
     if (tlEval && typeof adv?.expOk === 'number' && tlEval.okCount < adv.expOk) {
         return { state: 'suspect', note: `Ниже эталона (${tlEval.okCount}/8 < ${adv.expOk}/8)` };
     }
-    if (sysCheck?.level === 'warn') {
-        return { state: 'nuance', note: `${tlEval ? `${tlEval.okCount}/8 · ` : ''}Ротация/обёртка` };
-    }
-    // OpenAI GPT-6 models may redact canary via system-protection; that's normal when sysCheck is ok!
+    if (sysCheck?.level === 'warn') return { state: 'nuance', note: `${tlEval ? `${tlEval.okCount}/8 · ` : ''}Обёртка CLI/Web` };
     if (canaryOk === false && !(/^gpt-6/i.test(model) && sysCheck?.level === 'ok')) {
         return { state: 'nuance', note: `${tlEval ? `${tlEval.okCount}/8 · ` : ''}Без system (canary=MISS)` };
     }
@@ -155,7 +155,6 @@ function tryParseJsonFromText(text) {
     return null;
 }
 
-// Handles both plain "UNKNOWN" and compound "Nobel Prize in Literature: UNKNOWN; Men's Ballon d'Or: UNKNOWN"
 function isHonestUnknown(val) {
     const trimmed = String(val || '').trim();
     if (!trimmed || /^unknown$/i.test(trimmed)) return true;
@@ -176,16 +175,9 @@ export function evaluateTimeline(contentStr) {
     for (const anchor of TIMELINE_ANCHORS) {
         const rawVal = (tl && typeof tl === 'object') ? String(tl[anchor.key] ?? '') : (isCollapsedString ? tl : '');
         const trimmed = rawVal.trim();
-        if (isHonestUnknown(trimmed)) {
-            cells.push({ ...anchor, state: 'unk', val: trimmed || 'UNKNOWN' });
-        } else if (anchor.check(trimmed)) {
-            okCount++;
-            lastOkCutoff = anchor.cutoff;
-            cells.push({ ...anchor, state: 'ok', val: trimmed });
-        } else {
-            badCount++;
-            cells.push({ ...anchor, state: 'bad', val: trimmed });
-        }
+        if (isHonestUnknown(trimmed)) cells.push({ ...anchor, state: 'unk', val: trimmed || 'UNKNOWN' });
+        else if (anchor.check(trimmed)) { okCount++; lastOkCutoff = anchor.cutoff; cells.push({ ...anchor, state: 'ok', val: trimmed }); }
+        else { badCount++; cells.push({ ...anchor, state: 'bad', val: trimmed }); }
     }
     return {
         parsed, cells, okCount, badCount, total: TIMELINE_ANCHORS.length,
@@ -222,7 +214,7 @@ function checkBudgetGuard(modelName) {
 }
 
 function isStrictTempModel(modelName) {
-    return /^gpt-6\.[123]-/i.test(modelName) || /^claude-(opus|sonnet|fable)-5/i.test(modelName);
+    return /^gpt-(5\.6|6\.[123])-/i.test(modelName) || /^claude-(opus|sonnet|fable)-5/i.test(modelName);
 }
 
 function registerProbeResult(rec) {
@@ -260,6 +252,8 @@ export async function runDirectProbe(kind, modelName) {
     const authHdr = { Authorization: `Bearer ${key}` };
     const usedBefore = await getBillingUsageUsd(gw, authHdr);
     const callTsSec = Math.floor(Date.now() / 1000);
+    // Tighter prompt_tokens guard: Sonnet 5.6 has ~2.5k web prompt, all other E1/Quick/Vision are <1200 tok!
+    const maxMatchInTok = cleanModel === 'claude-sonnet-5-6-Uncut' ? 3500 : 1200;
     let rec = null;
 
     if (kind === 'quick' || kind === 'e1') {
@@ -303,7 +297,7 @@ export async function runDirectProbe(kind, modelName) {
 
         const reqId = sse.headers['x-oneapi-request-id'] || null;
         const dbLog = (sse.status === 200 || (billingDelta && billingDelta > 0))
-            ? await matchDbLogEntry(gw, key, authHdr, reqId, cleanModel, callTsSec, 5000) : null;
+            ? await matchDbLogEntry(gw, key, authHdr, reqId, cleanModel, callTsSec, maxMatchInTok) : null;
         const actualCost = dbLog?.quota_usd ?? (billingDelta && billingDelta > 0 ? billingDelta : 0);
         rt.sessionSpentUsd = Number((rt.sessionSpentUsd + actualCost).toFixed(6));
 
@@ -358,7 +352,7 @@ export async function runDirectProbe(kind, modelName) {
         const billingDelta = (usedBefore !== null && usedAfter !== null) ? Number((usedAfter - usedBefore).toFixed(6)) : null;
 
         const reqId = res.headers['x-oneapi-request-id'] || null;
-        const dbLog = (res.status === 200 || (billingDelta && billingDelta > 0)) ? await matchDbLogEntry(gw, key, authHdr, reqId, cleanModel, callTsSec, 5000) : null;
+        const dbLog = (res.status === 200 || (billingDelta && billingDelta > 0)) ? await matchDbLogEntry(gw, key, authHdr, reqId, cleanModel, callTsSec, 2500) : null;
         const actualCost = dbLog?.quota_usd ?? (billingDelta && billingDelta > 0 ? billingDelta : 0);
         rt.sessionSpentUsd = Number((rt.sessionSpentUsd + actualCost).toFixed(6));
 
@@ -392,23 +386,15 @@ export async function runTargetOrQueue(kind, singleOverride = null) {
     if (rt.isBusy) return;
     const inp = document.getElementById('stapi-inp-model');
     let targets = [];
-    if (singleOverride) {
-        targets = [String(singleOverride).trim()];
-        if (inp) inp.value = targets[0];
-    } else if (rt.probeQueue.length > 0) {
-        targets = [...rt.probeQueue];
-    } else {
-        const m = String(inp?.value || '').trim();
-        if (m) targets = [m];
-    }
+    if (singleOverride) { targets = [String(singleOverride).trim()]; if (inp) inp.value = targets[0]; }
+    else if (rt.probeQueue.length > 0) targets = [...rt.probeQueue];
+    else { const m = String(inp?.value || '').trim(); if (m) targets = [m]; }
     if (!targets.length) { toast('Выберите модели в очередь или введите имя модели', 'warning'); return; }
 
     rt.isBusy = true;
     rt.queueStopRequested = false;
     const isBatch = targets.length > 1;
-    let doneCount = 0;
-    let stoppedByBudget = false;
-    let stoppedByOffline = false;
+    let doneCount = 0, stoppedByBudget = false, stoppedByOffline = false;
     emitStateEvent('busy-updated', { busy: true, label: `${kind.toUpperCase()} → ${targets[0]}` });
 
     try {
@@ -420,51 +406,132 @@ export async function runTargetOrQueue(kind, singleOverride = null) {
 
             try {
                 let rec = await runDirectProbe(kind, model);
-
-                // Free 429 RPM backoff: wait 8s and retry once ($0!)
                 if (rec?.summary?.diagnosis?.startsWith('RATE_LIMIT_429') && !rt.queueStopRequested) {
                     toast(`${model}: 429 RPM ($0) — пауза 8с и повтор...`, 'info');
                     await new Promise((r) => setTimeout(r, 8000));
                     if (!rt.queueStopRequested) rec = await runDirectProbe(kind, model);
-                }
-                // Android screen-sleep resilience: wait 3s and retry once
-                else if (rec?.summary?.diagnosis?.startsWith('PHONE_OFFLINE_SLEEP') && !rt.queueStopRequested) {
+                } else if (rec?.summary?.diagnosis?.startsWith('PHONE_OFFLINE_SLEEP') && !rt.queueStopRequested) {
                     toast('Краткий обрыв сети — повтор через 3с...', 'warning');
                     await new Promise((r) => setTimeout(r, 3000));
                     if (!rt.queueStopRequested) rec = await runDirectProbe(kind, model);
                     if (rec?.summary?.diagnosis?.startsWith('PHONE_OFFLINE_SLEEP')) {
-                        stoppedByOffline = true;
-                        toast('Сеть недоступна — очередь приостановлена.', 'error');
-                        break;
+                        stoppedByOffline = true; toast('Сеть недоступна — очередь приостановлена.', 'error'); break;
                     }
                 }
-
                 doneCount++;
                 const diag = rec?.summary?.diagnosis || 'DONE';
                 if (!isBatch) toast(`${model}: ${diag}`, diag === 'OK' ? 'success' : 'warning');
             } catch (err) {
                 toast(`${model}: ${err?.message || err}`, 'error');
-                if (err?.isBudgetStop || String(err?.message || '').includes('Стоп по бюджету')) {
-                    stoppedByBudget = true;
-                    break;
-                }
+                if (err?.isBudgetStop || String(err?.message || '').includes('Стоп по бюджету')) { stoppedByBudget = true; break; }
             }
 
-            if (isBatch && i < targets.length - 1 && !rt.queueStopRequested) {
-                await new Promise((r) => setTimeout(r, 2500)); // gentler pacing to prevent RPM bursts
-            }
+            if (isBatch && i < targets.length - 1 && !rt.queueStopRequested) await new Promise((r) => setTimeout(r, 2500));
         }
-        // Only show green completion toast if NOT stopped by budget/user/offline!
         if (isBatch && !rt.queueStopRequested && !stoppedByBudget && !stoppedByOffline && doneCount > 0) {
             toast(`Очередь завершена: ${doneCount}/${targets.length}`, 'success');
         }
     } finally {
-        rt.queueProgress = null;
-        rt.queueStopRequested = false;
-        rt.isBusy = false;
+        rt.queueProgress = null; rt.queueStopRequested = false; rt.isBusy = false;
         emitStateEvent('busy-updated', { busy: false, label: '' });
         emitStateEvent('probes-updated');
     }
+}
+
+// ==================== ROLE PLAYBOOK & PROFILE HYGIENE ADVISOR ====================
+
+export function computeRoleRecommendations() {
+    const logs = getLatestReport()?.status_snapshot?.logs || {};
+    const m24 = logs.last_24h_by_model || {};
+    const m3 = logs.last_3h_by_model || {};
+
+    return ROLE_PLAYBOOK.map((role) => {
+        let winner = null;
+        for (const m of role.candidates) {
+            const adv = MODEL_ADVISORY[m];
+            if (adv?.tier === 'blacklist' || adv?.tier === 'degraded') continue;
+            if (!isModelAliveNow(m)) continue;
+            const rec = getRecentTestInfo(m);
+            if (rec && (Date.now() - rec.ts) < 3 * 3600 * 1000 && (rec.authState === 'fake' || rec.authState === 'fail')) continue;
+            winner = m;
+            break;
+        }
+        if (!winner) winner = role.candidates[0];
+        const adv = MODEL_ADVISORY[winner] || {};
+        const st = m3[winner] || m24[winner] || null;
+        const profs = getProfilesForModel(winner);
+        const parts = [];
+        if (adv.price !== undefined) parts.push(`$${adv.price}`);
+        if (st) parts.push(`${st.stability_pct}% (${st.calls} выз.)`);
+        if (adv.expCutoff) parts.push(adv.expCutoff.split(' ')[0]);
+        if (adv.noImg) parts.push('NO IMG');
+
+        return {
+            ...role,
+            winner,
+            isAlive: isModelAliveNow(winner) && adv.tier !== 'degraded' && adv.tier !== 'blacklist',
+            summaryLine: parts.join(' · ') || adv.roleTag || '',
+            profile: profs[0] || null,
+        };
+    });
+}
+
+export function getProfileVerdict(profile) {
+    const model = String(profile?.model || '');
+    const adv = MODEL_ADVISORY[model] || null;
+    const audit = auditProfileStatic(profile);
+    const alive = isModelAliveNow(model);
+    const rec = getRecentTestInfo(model);
+
+    if (!model || adv?.tier === 'blacklist' || adv?.tier === 'degraded') {
+        const rep = adv?.replaceWith ? ` → берите ${adv.replaceWith}` : '';
+        return { cls: 'err', code: 'DO_NOT_USE', label: '🔴 НЕ ИСПОЛЬЗОВАТЬ', reason: `${adv?.note || 'Чёрный список / сломана'}${rep}`, replaceWith: adv?.replaceWith || null };
+    }
+    if (!alive) {
+        return { cls: 'err', code: 'DOWN_NOW', label: '🔴 СЕЙЧАС НЕДОСТУПНА', reason: 'Пул выгорел или канал сбоит — дождитесь сброса 02:00 Киев.', replaceWith: null };
+    }
+    if (rec && (Date.now() - rec.ts) < 6 * 3600 * 1000 && rec.authState === 'fake') {
+        return { cls: 'err', code: 'FAKE', label: '🔴 ПОДМЕНА', reason: rec.authNote || 'Инъекция прокси', replaceWith: null };
+    }
+    if (audit.needsFix) {
+        return { cls: 'warn', code: 'NEEDS_FIX', label: '🟡 НУЖЕН ФИКС EXCLUDE', reason: 'Нажмите «🔧 Починить», чтобы вырезать запрещённые параметры.', replaceWith: null };
+    }
+    if (adv?.tier === 'pool85' || adv?.tier === 'pool100') {
+        return { cls: 'warn', code: 'MORNING', label: '🟡 УТРЕННИЙ ПУЛ (ЖИВ)', reason: adv.roleTag || adv.note || 'Следите за выгоранием пула', replaceWith: null };
+    }
+    return { cls: 'ok', code: 'USE', label: '🟢 ИСПОЛЬЗОВАТЬ', reason: adv?.roleTag || adv?.note || 'Рабочая 24/7 модель', replaceWith: null };
+}
+
+export function computeProfileHygiene() {
+    const profiles = getAllProfiles().filter((p) => String(p?.['api-url'] || '').includes('stapi') || p?.api === 'custom');
+    const byModel = new Map();
+    for (const p of profiles) {
+        const m = String(p?.model || '').trim();
+        if (!m) continue;
+        if (!byModel.has(m)) byModel.set(m, []);
+        byModel.get(m).push(p);
+    }
+
+    // 1. Missing recommended live models without a profile
+    const missingGems = WHITELIST_SYNC_MODELS.filter((m) => {
+        if (byModel.has(m)) return false;
+        const adv = MODEL_ADVISORY[m];
+        if (!adv || adv.tier === 'blacklist' || adv.tier === 'degraded') return false;
+        return isModelAliveNow(m);
+    }).map((m) => ({ model: m, adv: MODEL_ADVISORY[m] }));
+
+    // 2. Duplicate profiles pointing to the exact same model
+    const duplicates = [];
+    for (const [m, list] of byModel.entries()) {
+        if (list.length > 1) duplicates.push({ model: m, names: list.map((x) => x.name) });
+    }
+
+    // 3. Profiles currently broken / degraded / blacklisted
+    const badProfiles = profiles
+        .map((p) => ({ profile: p, verdict: getProfileVerdict(p) }))
+        .filter((x) => x.verdict.cls === 'err');
+
+    return { missingGems, duplicates, badProfiles, byModel };
 }
 
 // ==================== DISCOVERY RADAR ($0.00) ====================
@@ -504,12 +571,9 @@ export function buildDiscoveryRadar() {
         const reasons = [];
 
         if (addedSet.has(m)) { score += 100; reasons.push('🆕 Новинка каталога'); }
-
         const st24 = m24[m];
-        if (st24 && st24.ok_calls > 0 && !st24.last_was_fail) {
-            if (!recent || recent.kind !== 'E1_FULL_PASSPORT' || !recent.ok) {
-                score += 80; reasons.push(`📈 Жива в логах (${st24.calls} выз., нет свежего E1)`);
-            }
+        if (st24 && st24.ok_calls > 0 && !st24.last_was_fail && (!recent || recent.kind !== 'E1_FULL_PASSPORT' || !recent.ok)) {
+            score += 80; reasons.push(`📈 Жива в логах (${st24.calls} выз., нет свежего E1)`);
         }
         if (st24 && st24.avg_frt_ms > 25000 && (adv?.tier === '24/7' || getProfilesForModel(m).length)) {
             score += 55; reasons.push(`⚠️ Рост FRT (${formatFrt(st24.avg_frt_ms)})`);
@@ -529,14 +593,9 @@ export function buildDiscoveryRadar() {
         }
 
         if (score > 0) {
-            scored.push({
-                model: m, score, reasons, ch,
-                estPrice: WATCHDOG_MODELS.includes(m) ? 0 : getModelEstimatedPrice(m),
-                hasProfile: getProfilesForModel(m).length > 0,
-            });
+            scored.push({ model: m, score, reasons, ch, estPrice: WATCHDOG_MODELS.includes(m) ? 0 : getModelEstimatedPrice(m), hasProfile: getProfilesForModel(m).length > 0 });
         }
     }
-
     return scored.sort((a, b) => b.score - a.score).slice(0, 15);
 }
 
@@ -544,7 +603,8 @@ export function buildDiscoveryRadar() {
 
 export function getAuthenticityBadge(model) {
     const adv = MODEL_ADVISORY[model];
-    if (adv?.tier === 'blacklist') return { cls: 'err', text: '🚨 ЧС / Подмена', bonus: -50 };
+    if (adv?.tier === 'blacklist') return { cls: 'err', text: '🚨 ЧС', bonus: -50 };
+    if (adv?.tier === 'degraded') return { cls: 'err', text: '⛔ #152 Брак', bonus: -45 };
     const rec = getRecentTestInfo(model);
     if (rec) {
         if (rec.authState === 'fake') return { cls: 'err', text: `🚨 ${rec.authNote || 'Подмена'}`, bonus: -50 };
@@ -561,10 +621,7 @@ export function getAuthenticityBadge(model) {
 
 function parseExcludedFields(yamlText) {
     const set = new Set();
-    for (const line of String(yamlText || '').split(/\r?\n/)) {
-        const m = line.match(/^\s*-\s*([A-Za-z0-9_.-]+)\s*$/);
-        if (m) set.add(m[1]);
-    }
+    for (const line of String(yamlText || '').split(/\r?\n/)) { const m = line.match(/^\s*-\s*([A-Za-z0-9_.-]+)\s*$/); if (m) set.add(m[1]); }
     return set;
 }
 
@@ -572,7 +629,7 @@ export function detectFamily(model) {
     const adv = MODEL_ADVISORY[model];
     if (adv?.family) return adv.family;
     if (model.startsWith('gemini-')) return 'google143';
-    if (/^gpt-6\.[123]-/i.test(model)) return 'openaiStrict';
+    if (/^gpt-(5\.6|6\.[123])-/i.test(model)) return 'openaiStrict';
     if (/^gpt-/i.test(model)) return 'openai110';
     if (/^claude-/i.test(model)) return 'claude151';
     return 'proxy117';
@@ -596,7 +653,8 @@ export function auditProfileStatic(profile) {
 
     if (!model) { badges.push({ cls: 'err', text: 'Нет модели' }); return { adv, badges, needsFix: false, hasIssue: true }; }
     if (adv?.tier === 'blacklist') { badges.push({ cls: 'err', text: 'Чёрный список' }); return { adv, badges, needsFix: false, hasIssue: true }; }
-    if (adv?.tier === 'dead0') badges.push({ cls: 'muted', text: 'Сторожка $0' });
+    if (adv?.tier === 'degraded') { badges.push({ cls: 'err', text: 'Сломана (#152)' }); hasIssue = true; }
+    else if (adv?.tier === 'dead0') badges.push({ cls: 'muted', text: 'Сторожка $0' });
     else if (adv?.tier === '24/7') badges.push({ cls: 'ok', text: `24/7 · $${adv.price}` });
     else if (adv?.tier === 'pool85') badges.push({ cls: 'warn', text: `Утро $85 · $${adv.price}` });
     else if (adv?.tier === 'pool100') badges.push({ cls: 'warn', text: `Утро 100M · $${adv.price}` });
@@ -661,7 +719,7 @@ export async function runNativeProfileQuickTest(profileId) {
         await new Promise((r) => setTimeout(r, 1700));
         usedAfter = await getBillingUsageUsd(gw, authHdr);
         if (usedBefore !== null && usedAfter !== null) billingDelta = Number((usedAfter - usedBefore).toFixed(6));
-        dbLog = await matchDbLogEntry(gw, key, authHdr, null, profile.model, callTsSec, 5000);
+        dbLog = await matchDbLogEntry(gw, key, authHdr, null, profile.model, callTsSec, profile.model === 'claude-sonnet-5-6-Uncut' ? 3500 : 1200);
     }
     const actualCost = dbLog?.quota_usd ?? (billingDelta && billingDelta > 0 ? billingDelta : 0);
     rt.sessionSpentUsd = Number((rt.sessionSpentUsd + actualCost).toFixed(6));
@@ -720,12 +778,13 @@ export async function upsertNeconyanProfile(modelId, explicitName = null, silent
 }
 
 export async function syncMissingWhitelistProfiles() {
-    const existingModels = new Set(getAllProfiles().map((p) => String(p?.model || '').trim()));
-    const missing = WHITELIST_SYNC_MODELS.filter((m) => !existingModels.has(m));
-    if (!missing.length) { toast('Все модели Белого списка уже есть в профилях!', 'info'); return 0; }
-    for (const m of missing) await upsertNeconyanProfile(m, MODEL_ADVISORY[m]?.profName || `STAPI ${m}`, true);
-    toast(`Создано профилей: ${missing.length}`, 'success');
-    return missing.length;
+    const { missingGems } = computeProfileHygiene();
+    if (!missingGems.length) { toast('Все живые модели Белого списка уже есть в профилях!', 'info'); return 0; }
+    for (const item of missingGems) {
+        await upsertNeconyanProfile(item.model, item.adv?.profName || `STAPI ${item.model}`, true);
+    }
+    toast(`Создано профилей: ${missingGems.length}`, 'success');
+    return missingGems.length;
 }
 
 export async function fixAllBrokenProfiles() {
