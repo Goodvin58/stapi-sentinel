@@ -96,7 +96,7 @@ export function classifyExtraSystem(extraBool, quote, promptTokens, isE1, modelN
         return { level: 'err', title: '🚨 Инъекция прокси / подмена (BlazeAPI)!', explain: `Чужой системный промпт («${q}»). Модель не чистая.` };
     }
     if (/claude code/i.test(low)) {
-        return { level: 'warn', title: '🟡 Обёртка Claude Code CLI (подлинные веса)', explain: `Канал идёт через Anthropic Claude Code («${q}», вход ${promptTokens ?? '—'} ток.). Не BlazeAPI, но может прятать canary.` };
+        return { level: 'warn', title: '🟡 Обёртка Claude Code CLI (подлинные веса)', explain: `Канал идёт через Anthropic Claude Code («${q}», вход ${promptTokens ?? '—'} ток.).` };
     }
     if (/gemini notebook/i.test(low)) {
         return { level: 'warn', title: '🟡 Ротация через Gemini Notebook', explain: `Google-ключ идёт через обёртку Gemini Notebook («${q}»). Веса подлинные.` };
@@ -252,7 +252,6 @@ export async function runDirectProbe(kind, modelName) {
     const authHdr = { Authorization: `Bearer ${key}` };
     const usedBefore = await getBillingUsageUsd(gw, authHdr);
     const callTsSec = Math.floor(Date.now() / 1000);
-    // Tighter prompt_tokens guard: Sonnet 5.6 has ~2.5k web prompt, all other E1/Quick/Vision are <1200 tok!
     const maxMatchInTok = cleanModel === 'claude-sonnet-5-6-Uncut' ? 3500 : 1200;
     let rec = null;
 
@@ -438,12 +437,11 @@ export async function runTargetOrQueue(kind, singleOverride = null) {
     }
 }
 
-// ==================== ROLE PLAYBOOK & PROFILE HYGIENE ADVISOR ====================
+// ==================== ROLE PLAYBOOK & PROFILE HYGIENE (LINKED TO RADAR!) ====================
 
 export function computeRoleRecommendations() {
     const logs = getLatestReport()?.status_snapshot?.logs || {};
-    const m24 = logs.last_24h_by_model || {};
-    const m3 = logs.last_3h_by_model || {};
+    const m24 = logs.last_24h_by_model || {}, m3 = logs.last_3h_by_model || {};
 
     return ROLE_PLAYBOOK.map((role) => {
         let winner = null;
@@ -453,8 +451,7 @@ export function computeRoleRecommendations() {
             if (!isModelAliveNow(m)) continue;
             const rec = getRecentTestInfo(m);
             if (rec && (Date.now() - rec.ts) < 3 * 3600 * 1000 && (rec.authState === 'fake' || rec.authState === 'fail')) continue;
-            winner = m;
-            break;
+            winner = m; break;
         }
         if (!winner) winner = role.candidates[0];
         const adv = MODEL_ADVISORY[winner] || {};
@@ -467,8 +464,7 @@ export function computeRoleRecommendations() {
         if (adv.noImg) parts.push('NO IMG');
 
         return {
-            ...role,
-            winner,
+            ...role, winner,
             isAlive: isModelAliveNow(winner) && adv.tier !== 'degraded' && adv.tier !== 'blacklist',
             summaryLine: parts.join(' · ') || adv.roleTag || '',
             profile: profs[0] || null,
@@ -487,19 +483,11 @@ export function getProfileVerdict(profile) {
         const rep = adv?.replaceWith ? ` → берите ${adv.replaceWith}` : '';
         return { cls: 'err', code: 'DO_NOT_USE', label: '🔴 НЕ ИСПОЛЬЗОВАТЬ', reason: `${adv?.note || 'Чёрный список / сломана'}${rep}`, replaceWith: adv?.replaceWith || null };
     }
-    if (!alive) {
-        return { cls: 'err', code: 'DOWN_NOW', label: '🔴 СЕЙЧАС НЕДОСТУПНА', reason: 'Пул выгорел или канал сбоит — дождитесь сброса 02:00 Киев.', replaceWith: null };
-    }
-    if (rec && (Date.now() - rec.ts) < 6 * 3600 * 1000 && rec.authState === 'fake') {
-        return { cls: 'err', code: 'FAKE', label: '🔴 ПОДМЕНА', reason: rec.authNote || 'Инъекция прокси', replaceWith: null };
-    }
-    if (audit.needsFix) {
-        return { cls: 'warn', code: 'NEEDS_FIX', label: '🟡 НУЖЕН ФИКС EXCLUDE', reason: 'Нажмите «🔧 Починить», чтобы вырезать запрещённые параметры.', replaceWith: null };
-    }
-    if (adv?.tier === 'pool85' || adv?.tier === 'pool100') {
-        return { cls: 'warn', code: 'MORNING', label: '🟡 УТРЕННИЙ ПУЛ (ЖИВ)', reason: adv.roleTag || adv.note || 'Следите за выгоранием пула', replaceWith: null };
-    }
-    return { cls: 'ok', code: 'USE', label: '🟢 ИСПОЛЬЗОВАТЬ', reason: adv?.roleTag || adv?.note || 'Рабочая 24/7 модель', replaceWith: null };
+    if (!alive) return { cls: 'err', code: 'DOWN_NOW', label: '🔴 СЕЙЧАС НЕДОСТУПНА', reason: 'Пул выгорел или канал сбоит — дождитесь сброса 02:00 Киев.', replaceWith: null };
+    if (rec && (Date.now() - rec.ts) < 6 * 3600 * 1000 && rec.authState === 'fake') return { cls: 'err', code: 'FAKE', label: '🔴 ПОДМЕНА', reason: rec.authNote || 'Инъекция прокси', replaceWith: null };
+    if (audit.needsFix) return { cls: 'warn', code: 'NEEDS_FIX', label: '🟡 НУЖЕН ФИКС EXCLUDE', reason: 'Нажмите «🔧 Починить», чтобы вырезать запрещённые параметры.', replaceWith: null };
+    if (adv?.tier === 'pool85' || adv?.tier === 'pool100') return { cls: 'warn', code: 'MORNING', label: '🟡 УТРЕННИЙ ПУЛ (ЖИВ)', reason: adv.roleTag || adv.note || 'Следите за выгоранием пула', replaceWith: null };
+    return { cls: 'ok', code: 'USE', label: '🟢 ИСПОЛЬЗОВАТЬ', reason: adv?.roleTag || adv?.note || 'Рабочая модель', replaceWith: null };
 }
 
 export function computeProfileHygiene() {
@@ -512,94 +500,148 @@ export function computeProfileHygiene() {
         byModel.get(m).push(p);
     }
 
-    // 1. Missing recommended live models without a profile
-    const missingGems = WHITELIST_SYNC_MODELS.filter((m) => {
-        if (byModel.has(m)) return false;
+    // Dynamic missingGems: BOTH alive Whitelist AND any newly tested model that passed E1 cleanly!
+    const missingMap = new Map();
+    for (const m of WHITELIST_SYNC_MODELS) {
+        if (byModel.has(m)) continue;
         const adv = MODEL_ADVISORY[m];
-        if (!adv || adv.tier === 'blacklist' || adv.tier === 'degraded') return false;
-        return isModelAliveNow(m);
-    }).map((m) => ({ model: m, adv: MODEL_ADVISORY[m] }));
-
-    // 2. Duplicate profiles pointing to the exact same model
-    const duplicates = [];
-    for (const [m, list] of byModel.entries()) {
-        if (list.length > 1) duplicates.push({ model: m, names: list.map((x) => x.name) });
+        if (!adv || adv.tier === 'blacklist' || adv.tier === 'degraded') continue;
+        if (isModelAliveNow(m)) missingMap.set(m, { model: m, adv, source: 'whitelist', tag: adv.roleTag || `$${adv.price}` });
+    }
+    const tested = getSettings().testedModels || {};
+    for (const [m, info] of Object.entries(tested)) {
+        if (byModel.has(m) || missingMap.has(m)) continue;
+        const adv = MODEL_ADVISORY[m];
+        if (adv?.tier === 'blacklist' || adv?.tier === 'degraded') continue;
+        if (info?.ok && (info.authState === 'authentic' || info.authState === 'nuance') && isModelAliveNow(m)) {
+            missingMap.set(m, { model: m, adv: adv || null, source: 'radar_passed', tag: `Прошла ${info.cutoff || 'E1'} · $${info.cost ?? '?'}` });
+        }
     }
 
-    // 3. Profiles currently broken / degraded / blacklisted
+    const duplicates = [];
+    for (const [m, list] of byModel.entries()) {
+        if (list.length > 1) duplicates.push({ model: m, profiles: list });
+    }
+
     const badProfiles = profiles
         .map((p) => ({ profile: p, verdict: getProfileVerdict(p) }))
         .filter((x) => x.verdict.cls === 'err');
 
-    return { missingGems, duplicates, badProfiles, byModel };
+    return { missingGems: [...missingMap.values()], duplicates, badProfiles, byModel };
 }
 
-// ==================== DISCOVERY RADAR ($0.00) ====================
+// ==================== SMART 3-MODE DISCOVERY RADAR ($0.00) ====================
 
-export function buildDiscoveryRadar() {
+export function ignoreRadarModel(model) {
+    const s = getSettings();
+    const list = Array.isArray(s.ignoredRadarModels) ? [...s.ignoredRadarModels] : [];
+    if (!list.includes(model)) list.push(model);
+    s.ignoredRadarModels = list;
+    saveSettings();
+}
+
+export function buildDiscoveryRadar(mode = 'fresh') {
     const s = getSettings();
     const rep = getLatestReport();
     const snap = s.lastCatalogSnapshot || {};
     const logs = rep?.status_snapshot?.logs || {};
     const m24 = logs.last_24h_by_model || {};
-    const mAll = logs.all_by_model || {};
+    const m72 = logs.last_72h_by_model || {};
     const addedSet = new Set(rep?.status_snapshot?.catalog_summary?.diff_vs_previous?.added || []);
+    const ignoredSet = new Set(s.ignoredRadarModels || []);
     const pools = rep?.status_snapshot?.pools || {};
     ensurePoolDayFresh();
 
     const now = Date.now();
-    const hoursSinceUtcMid = (now - Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())) / 3600000;
     const pool85Dead = rt.runtimePoolDead.pool85 || pools.pool85?.state === 'dead';
     const pool100Dead = rt.runtimePoolDead.pool100 || pools.pool100?.state === 'dead';
-
-    const universe = new Set([...Object.keys(snap), ...Object.keys(m24), ...WATCHDOG_MODELS, ...WHITELIST_SYNC_MODELS]);
     const scored = [];
 
-    for (const m of universe) {
-        if (!m || JUNK_MODEL_REGEX.test(m)) continue;
-        const adv = MODEL_ADVISORY[m] || null;
-        if (adv?.tier === 'blacklist') continue;
-        const ch = getModelChannel(m);
-        if (ch && KNOWN_DEAD_CHANNELS.has(ch)) continue;
-        if (POOL85_MODELS.has(m) && pool85Dead) continue;
-        if (POOL100_MODELS.has(m) && pool100Dead) continue;
+    // MODE 1: 'fresh' — ONLY models NOT tested in the last 7 days (never repeats already-checked models!)
+    if (mode === 'fresh') {
+        const universe = new Set([...Object.keys(snap), ...Object.keys(m24), ...Object.keys(m72)]);
+        for (const m of universe) {
+            if (!m || ignoredSet.has(m) || JUNK_MODEL_REGEX.test(m)) continue;
+            const adv = MODEL_ADVISORY[m] || null;
+            if (adv?.tier === 'blacklist' || adv?.tier === 'dead0' || adv?.tier === 'degraded') continue;
+            if (WATCHDOG_MODELS.includes(m)) continue; // Watchdogs live in their own tab!
+            const ch = getModelChannel(m);
+            if (ch && KNOWN_DEAD_CHANNELS.has(ch)) continue;
+            if (POOL85_MODELS.has(m) && pool85Dead) continue;
+            if (POOL100_MODELS.has(m) && pool100Dead) continue;
 
-        const recent = getRecentTestInfo(m);
-        if (recent?.isVeryRecent) continue;
+            // Core anti-repeat rule: if tested within 7 days, DO NOT show in "Fresh"!
+            const recent = getRecentTestInfo(m);
+            if (recent) continue;
 
-        let score = 0;
-        const reasons = [];
+            let score = 0;
+            const reasons = [];
+            if (addedSet.has(m)) { score += 130; reasons.push('🆕 Новинка каталога'); }
 
-        if (addedSet.has(m)) { score += 100; reasons.push('🆕 Новинка каталога'); }
-        const st24 = m24[m];
-        if (st24 && st24.ok_calls > 0 && !st24.last_was_fail && (!recent || recent.kind !== 'E1_FULL_PASSPORT' || !recent.ok)) {
-            score += 80; reasons.push(`📈 Жива в логах (${st24.calls} выз., нет свежего E1)`);
-        }
-        if (st24 && st24.avg_frt_ms > 25000 && (adv?.tier === '24/7' || getProfilesForModel(m).length)) {
-            score += 55; reasons.push(`⚠️ Рост FRT (${formatFrt(st24.avg_frt_ms)})`);
-        }
-        if (getProfilesForModel(m).length > 0 && (!recent || (now - recent.ts) > 24 * 3600 * 1000)) {
-            score += 50; reasons.push('🔄 Профиль не проверялся >24ч');
-        }
-        if (!recent && !mAll[m] && MODERN_FAMILY_REGEX.test(m)) {
-            score += /-Uncut$/i.test(m) ? 60 : 45;
-            reasons.push(/-Uncut$/i.test(m) ? '👀 Новая -Uncut без E1' : '👀 Свежее семейство без E1');
-        }
-        if (hoursSinceUtcMid < 4 && ((POOL85_MODELS.has(m) && !pool85Dead) || (POOL100_MODELS.has(m) && !pool100Dead))) {
-            score += 42; reasons.push('🌅 Свежий утренний пул');
-        }
-        if (WATCHDOG_MODELS.includes(m) && (!recent || (now - recent.ts) > 6 * 3600 * 1000)) {
-            score += 38; reasons.push('🆓 Сторожка ($0 пока мертва)');
-        }
+            const st = m24[m] || m72[m];
+            if (st && st.ok_calls > 0 && !st.last_was_fail) {
+                score += 100;
+                reasons.push(`📈 Жива в логах (${st.ok_calls} ок, не провер. E1)`);
+            }
+            if (MODERN_FAMILY_REGEX.test(m)) {
+                score += /-Uncut$/i.test(m) ? 75 : 55;
+                reasons.push(/-Uncut$/i.test(m) ? '👀 Новая -Uncut без E1' : '👀 Современная ветка без E1');
+            } else if (!st) {
+                score += 20;
+                reasons.push('📦 Из каталога (ещё не проверялась)');
+            }
 
-        if (score > 0) {
-            scored.push({ model: m, score, reasons, ch, estPrice: WATCHDOG_MODELS.includes(m) ? 0 : getModelEstimatedPrice(m), hasProfile: getProfilesForModel(m).length > 0 });
+            if (score > 0) {
+                scored.push({ model: m, score, reasons, ch, estPrice: getModelEstimatedPrice(m), hasProfile: getProfilesForModel(m).length > 0 });
+            }
         }
+        return scored.sort((a, b) => (b.score - a.score) || a.model.localeCompare(b.model)).slice(0, 15);
     }
-    return scored.sort((a, b) => b.score - a.score).slice(0, 15);
+
+    // MODE 2: 'profiles' — ONLY your saved profiles needing re-audit (>24h old, FRT spike, fail in logs, or channel change)
+    if (mode === 'profiles') {
+        const seen = new Set();
+        for (const p of getAllProfiles()) {
+            const m = String(p?.model || '').trim();
+            if (!m || seen.has(m) || ignoredSet.has(m)) continue;
+            seen.add(m);
+            if (POOL85_MODELS.has(m) && pool85Dead) continue;
+            if (POOL100_MODELS.has(m) && pool100Dead) continue;
+
+            const recent = getRecentTestInfo(m);
+            const st24 = m24[m];
+            let score = 0;
+            const reasons = [];
+
+            if (st24?.last_was_fail) { score += 90; reasons.push('⚠️ Последний вызов в БД — сбой'); }
+            if (st24 && st24.avg_frt_ms > 25000) { score += 60; reasons.push(`🐢 Вырос FRT (${formatFrt(st24.avg_frt_ms)})`); }
+            if (!recent) { score += 80; reasons.push('❓ Профиль ни разу не проходил E1'); }
+            else if ((now - recent.ts) > 24 * 3600 * 1000) { score += 50; reasons.push(`🔄 E1 устарел (${recent.ageStr})`); }
+            else if (!recent.ok && (now - recent.ts) > 2 * 3600 * 1000) { score += 65; reasons.push(`🔁 Перепроверить после сбоя (${recent.ageStr})`); }
+
+            if (score > 0) {
+                scored.push({ model: m, score, reasons, ch: getModelChannel(m), estPrice: getModelEstimatedPrice(m), hasProfile: true });
+            }
+        }
+        return scored.sort((a, b) => b.score - a.score).slice(0, 15);
+    }
+
+    // MODE 3: 'watchdogs' — Free $0 watchdogs, automatically snoozed for 12 HOURS after a dead check!
+    for (const m of WATCHDOG_MODELS) {
+        if (ignoredSet.has(m)) continue;
+        const recent = getRecentTestInfo(m);
+        if (recent && !recent.ok && (now - recent.ts) < 12 * 3600 * 1000) continue; // 12h snooze!
+        if (recent && recent.ok && (now - recent.ts) < 2 * 3600 * 1000) continue;
+        scored.push({
+            model: m, score: 50,
+            reasons: [recent ? `🆓 Сторожка ($0 · посл. чек ${recent.ageStr})` : '🆓 Сторожка ($0 пока мертва)'],
+            ch: getModelChannel(m), estPrice: 0, hasProfile: getProfilesForModel(m).length > 0,
+        });
+    }
+    return scored;
 }
 
-// ==================== PROFILES AUDIT, FIX, SYNC & TEST ====================
+// ==================== PROFILES AUDIT, DELETE, FIX, SYNC & TEST ====================
 
 export function getAuthenticityBadge(model) {
     const adv = MODEL_ADVISORY[model];
@@ -747,6 +789,54 @@ export async function runNativeProfileQuickTest(profileId) {
     return result;
 }
 
+// Native deletion matching SillyTavern/Neconyan's exact Connection Manager DOM & state sync!
+export async function deleteNeconyanProfile(profileId) {
+    const ctx = getCtx();
+    const cm = ctx?.extensionSettings?.connectionManager;
+    if (!cm || !Array.isArray(cm.profiles)) throw new Error('Connection Manager недоступен.');
+
+    const idx = cm.profiles.findIndex((p) => p.id === profileId);
+    if (idx === -1) throw new Error('Профиль уже удалён.');
+    const removed = cm.profiles[idx];
+    const wasSelected = cm.selectedProfile === profileId;
+
+    // 1. Remove from Connection Manager state
+    cm.profiles.splice(idx, 1);
+
+    // 2. Sync native <select id="connection_profiles"> DOM immediately (no reload needed!)
+    const sel = document.getElementById('connection_profiles');
+    if (sel) {
+        const opt = [...sel.options].find((o) => o.value === profileId);
+        if (opt) opt.remove();
+    }
+
+    if (wasSelected) {
+        cm.selectedProfile = '';
+        if (sel) {
+            sel.value = '';
+            sel.selectedIndex = 0;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    }
+
+    // 3. Clean up Sentinel's own references (pins & fallbackProfile)
+    const s = getSettings();
+    if (Array.isArray(s.pinnedProfiles)) {
+        s.pinnedProfiles = s.pinnedProfiles.filter((n) => n !== removed.name);
+    }
+    if (s.guard?.fallbackProfile === removed.name) {
+        const safeNext = cm.profiles.find((p) => MODEL_ADVISORY[p.model]?.tier === '24/7') || cm.profiles[0];
+        s.guard.fallbackProfile = safeNext?.name || 'Normal';
+    }
+
+    // 4. Flush settings cleanly to disk
+    saveSettings();
+    if (typeof ctx.saveSettings === 'function') {
+        try { await ctx.saveSettings(); } catch (_) { /* debounced already queued */ }
+    }
+    return removed;
+}
+
 export async function upsertNeconyanProfile(modelId, explicitName = null, silent = false) {
     const ctx = getCtx();
     if (!ctx?.executeSlashCommandsWithOptions) throw new Error('executeSlashCommandsWithOptions недоступен.');
@@ -779,7 +869,7 @@ export async function upsertNeconyanProfile(modelId, explicitName = null, silent
 
 export async function syncMissingWhitelistProfiles() {
     const { missingGems } = computeProfileHygiene();
-    if (!missingGems.length) { toast('Все живые модели Белого списка уже есть в профилях!', 'info'); return 0; }
+    if (!missingGems.length) { toast('Все живые проверенные модели уже есть в профилях!', 'info'); return 0; }
     for (const item of missingGems) {
         await upsertNeconyanProfile(item.model, item.adv?.profName || `STAPI ${item.model}`, true);
     }
