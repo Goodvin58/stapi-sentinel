@@ -219,9 +219,7 @@ export function aggregateLogsAndChannels(items, sinceTs = 0) {
         else if (isFastErr) ms.fast_proxy_err++;
 
         if (ch) {
-            if (!cMap.has(ch)) {
-                cMap.set(ch, { channel: ch, calls: 0, ok_calls: 0, fails: 0, spent_usd: 0, frts: [], models: new Set(), last_ok_ts: 0, last_ts: 0 });
-            }
+            if (!cMap.has(ch)) cMap.set(ch, { channel: ch, calls: 0, ok_calls: 0, fails: 0, spent_usd: 0, frts: [], models: new Set(), last_ok_ts: 0, last_ts: 0 });
             const cs = cMap.get(ch);
             cs.calls++; cs.spent_usd += cost; cs.models.add(model); cs.last_ts = Math.max(cs.last_ts, ts);
             if (frt !== null && frt > 0) cs.frts.push(frt);
@@ -287,9 +285,7 @@ export function detectPoolsSinceUtcMidnight(items) {
         if (!latest) return runtimeFlag ? { state: 'dead', label: 'Сбой в сессии' } : { state: 'nodata', label: 'Свежий (после 00:00 UTC)' };
         const tStr = new Date(latest.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         const errSuffix = errCount > 0 ? ` · сбоев: ${errCount}` : '';
-        if (latest.isErr || runtimeFlag) {
-            return { state: 'dead', label: `${latest.cTok === 112 ? '402 No Keys' : 'Сбой'} (${latest.model} в ${tStr}${errSuffix})` };
-        }
+        if (latest.isErr || runtimeFlag) return { state: 'dead', label: `${latest.cTok === 112 ? '402 No Keys' : 'Сбой'} (${latest.model} в ${tStr}${errSuffix})` };
         return { state: 'alive', label: `Жив (${latest.model} в ${tStr}${errSuffix})` };
     };
 
@@ -415,9 +411,7 @@ export async function runStatusSnapshot() {
                 all_calls: wAll.matched, all_fails: wAll.totalFails, all_by_model: wAll.byModel, all_channels: wAll.byChannel,
                 live_10: live10, recent_15_raw_logs: items.slice(0, 15),
             };
-        } else {
-            logsReport = { error: logRes.error || 'Не удалось получить /api/log/token', via: logRes.via };
-        }
+        } else logsReport = { error: logRes.error || 'Не удалось получить /api/log/token', via: logRes.via };
     }
 
     const primaryGw = stRes.ok ? stRes : (v1Res && v1Res.ok ? v1Res : stRes);
@@ -454,7 +448,6 @@ export function getModelChannel(model) {
     return MODEL_ADVISORY[model]?.ch ?? null;
 }
 
-// Fixed: a channel with successful calls (like Ch#50 for deepseek-1214) is NOT marked dead due to 1 bad model!
 export function isChannelDead(ch) {
     if (!ch) return false;
     if (KNOWN_DEAD_CHANNELS.has(ch)) return true;
@@ -481,14 +474,13 @@ export function getDynamicChannelList() {
 
     for (const c of (logs.last_24h_channels || [])) addCh(c.channel, c.calls, c.fail_pct);
     for (const c of cAll) addCh(c.channel, c24Map.get(c.channel)?.calls || 0, c24Map.get(c.channel)?.fail_pct || 0);
-    for (const ch of [143, 110, 151, 156, 155, 117, 50, 150]) addCh(ch, c24Map.get(ch)?.calls || 0, c24Map.get(ch)?.fail_pct || 0);
-
+    for (const ch of [143, 110, 150, 151, 156, 155, 117, 50]) addCh(ch, c24Map.get(ch)?.calls || 0, c24Map.get(ch)?.fail_pct || 0);
     return out.sort((a, b) => (b.calls24 - a.calls24) || (a.channel - b.channel));
 }
 
 export function isModelAliveNow(model) {
     const adv = MODEL_ADVISORY[model];
-    if (adv?.tier === 'blacklist' || adv?.tier === 'dead0') return false;
+    if (adv?.tier === 'blacklist' || adv?.tier === 'dead0' || adv?.tier === 'degraded') return false;
     const ch = getModelChannel(model);
     if (ch && isChannelDead(ch)) return false;
 
@@ -512,17 +504,13 @@ export async function getBillingUsageUsd(gw, authHdr) {
     return (res.ok && typeof res.data?.total_usage === 'number') ? Number((res.data.total_usage / 100).toFixed(6)) : null;
 }
 
-// Fixed: guards against accidentally matching another user's 200k-token parallel chat on the same model!
-export async function matchDbLogEntry(gw, key, authHdr, reqId, modelName, callTsSec, maxExpectedInTok = 5000) {
+export async function matchDbLogEntry(gw, key, authHdr, reqId, modelName, callTsSec, maxExpectedInTok = 1200) {
     const logRes = await smartFetch(`${gw}/api/log/token?key=${encodeURIComponent(key)}`, { headers: authHdr, timeoutMs: 15000 });
     const rawItems = logRes.ok ? (Array.isArray(logRes.data?.data) ? logRes.data.data : logRes.data?.data?.items) : null;
     if (!Array.isArray(rawItems)) return null;
 
     let hit = null, exact = false;
-    if (reqId) {
-        hit = rawItems.slice(0, 25).find((it) => it?.request_id === reqId) || null;
-        if (hit) exact = true;
-    }
+    if (reqId) { hit = rawItems.slice(0, 25).find((it) => it?.request_id === reqId) || null; if (hit) exact = true; }
     if (!hit) {
         hit = rawItems.slice(0, 15).find((it) =>
             it?.model_name === modelName
@@ -540,8 +528,7 @@ export async function matchDbLogEntry(gw, key, authHdr, reqId, modelName, callTs
         prompt_tokens: hit.prompt_tokens ?? null, completion_tokens: hit.completion_tokens ?? null,
         use_time: hit.use_time ?? null, is_stream: hit.is_stream ?? null,
         frt_ms: typeof oth.frt === 'number' ? oth.frt : null,
-        cache_tokens: Number(oth.cache_tokens || 0),
-        upstream_model_name: oth.upstream_model_name ?? null,
+        cache_tokens: Number(oth.cache_tokens || 0), upstream_model_name: oth.upstream_model_name ?? null,
     };
 }
 
@@ -563,4 +550,121 @@ export async function runCorsDiagnostic() {
         `Neconyan /proxy/ (опция):   ${fmt(sp)}`,
         m.ok && b.ok ? '-> Все рабочие эндпоинты работают Direct.' : '-> Введите ST-API ключ выше и нажмите «Сохранить».',
     ].join('\n');
+}
+
+// ==================== IN-APP SELF-UPDATER (BYPASSES /stapi-sentinel SLASH BUG) ====================
+
+function detectOwnExtensionFolder() {
+    try {
+        const pathname = new URL(import.meta.url).pathname;
+        const m = pathname.match(/\/extensions\/third-party\/([^/]+)\//i);
+        if (m && m[1]) return decodeURIComponent(m[1]);
+    } catch (_) { /* ignore */ }
+    return 'stapi-sentinel';
+}
+
+function getStHeaders() {
+    const ctx = getCtx();
+    const base = (ctx && typeof ctx.getRequestHeaders === 'function') ? ctx.getRequestHeaders() : {};
+    return { ...base, 'Content-Type': 'application/json' };
+}
+
+export async function getSelfExtensionInfo() {
+    const folder = detectOwnExtensionFolder();
+    const headers = getStHeaders();
+    let isGlobal = false;
+    try {
+        const dResp = await fetch('/api/extensions/discover', { headers });
+        if (dResp.ok) {
+            const list = await dResp.json();
+            const found = (Array.isArray(list) ? list : []).find((e) => e?.name === `third-party/${folder}`);
+            if (found) isGlobal = found.type === 'global';
+        }
+    } catch (_) { /* ignore */ }
+
+    let versionInfo = null;
+    for (const candidateName of [folder, `/${folder}`]) {
+        try {
+            const vResp = await fetch('/api/extensions/version', {
+                method: 'POST', headers,
+                body: JSON.stringify({ extensionName: candidateName, global: isGlobal }),
+            });
+            if (vResp.ok) {
+                versionInfo = await vResp.json();
+                // Auto-remember remote GitHub URL for future 1-tap updates!
+                if (versionInfo?.remoteUrl && !getSettings().repoUrl) {
+                    const s = getSettings();
+                    s.repoUrl = String(versionInfo.remoteUrl).replace(/\.git$/i, '');
+                    saveSettings();
+                }
+                break;
+            }
+        } catch (_) { /* try next */ }
+    }
+
+    return { folder, isGlobal, versionInfo, savedRepoUrl: getSettings().repoUrl || versionInfo?.remoteUrl || '' };
+}
+
+export async function runSelfUpdate(explicitRepoUrl = '') {
+    const info = await getSelfExtensionInfo();
+    const headers = getStHeaders();
+    const repoUrl = String(explicitRepoUrl || info.savedRepoUrl || '').trim();
+    if (repoUrl) { const s = getSettings(); s.repoUrl = repoUrl; saveSettings(); }
+
+    // 1. Try clean POST /api/extensions/update WITHOUT leading slash first!
+    let updateErr = '';
+    try {
+        const uResp = await fetch('/api/extensions/update', {
+            method: 'POST', headers,
+            body: JSON.stringify({ extensionName: info.folder, global: info.isGlobal }),
+        });
+        if (uResp.ok) {
+            const data = await uResp.json().catch(() => ({}));
+            return {
+                ok: true, method: 'git-update',
+                isUpToDate: Boolean(data.isUpToDate),
+                shortCommitHash: data.shortCommitHash || '',
+                message: data.isUpToDate
+                    ? 'Уже установлена последняя версия!'
+                    : `Обновлено через git (${data.shortCommitHash || 'OK'}). Перезагрузите страницу.`,
+            };
+        }
+        updateErr = (await uResp.text()) || `HTTP ${uResp.status}`;
+    } catch (err) {
+        updateErr = String(err?.message || err);
+    }
+
+    // 2. Fallback: clean 1-tap delete -> install from GitHub URL (if provided)
+    if (!repoUrl || !/^https?:\/\//i.test(repoUrl)) {
+        return {
+            ok: false, method: 'git-update',
+            message: `Сервер вернул ошибку на /update (${updateErr}). Укажите URL вашего GitHub-репозитория в поле выше и нажмите снова — тогда сработает авто-переустановка в 1 тап.`,
+        };
+    }
+
+    const delResp = await fetch('/api/extensions/delete', {
+        method: 'POST', headers,
+        body: JSON.stringify({ extensionName: info.folder, global: info.isGlobal }),
+    });
+    if (!delResp.ok) {
+        const delErr = (await delResp.text()) || `HTTP ${delResp.status}`;
+        return { ok: false, method: 'reinstall-delete', message: `Не удалось обновить (${updateErr}) и удалить (${delErr}).` };
+    }
+
+    const instResp = await fetch('/api/extensions/install', {
+        method: 'POST', headers,
+        body: JSON.stringify({ url: repoUrl, global: info.isGlobal }),
+    });
+    if (!instResp.ok) {
+        const instErr = (await instResp.text()) || `HTTP ${instResp.status}`;
+        return { ok: false, method: 'reinstall-install', message: `Удалено, но установка из ${repoUrl} не удалась (${instErr}). Установите вручную по ссылке.` };
+    }
+
+    const instData = await instResp.json().catch(() => ({}));
+    return {
+        ok: true, method: 'auto-reinstall',
+        isUpToDate: false,
+        shortCommitHash: instData.version || '',
+        message: `Обновлено через авто-переустановку (${instData.display_name || info.folder} ${instData.version || ''})! Перезагружаю...`,
+    };
 }
