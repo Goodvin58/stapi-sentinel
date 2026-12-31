@@ -43,9 +43,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 12px 14px;
+    padding: 11px 14px;
     border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
-    background: rgba(0, 0, 0, 0.35);
+    background: rgba(0, 0, 0, 0.38);
     flex-shrink: 0;
 }
 
@@ -83,22 +83,22 @@
 .stapi-tabs {
     display: flex;
     gap: 6px;
-    padding: 8px 12px;
+    padding: 8px 10px;
     border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
-    background: rgba(0, 0, 0, 0.2);
+    background: rgba(0, 0, 0, 0.22);
     overflow-x: auto;
     flex-shrink: 0;
 }
 
 .stapi-tab-btn {
     flex: 1 0 auto;
-    min-height: 38px;
-    padding: 6px 11px;
+    min-height: 36px;
+    padding: 6px 10px;
     border-radius: 9px;
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
     background: rgba(255, 255, 255, 0.05);
     color: inherit;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 600;
     cursor: pointer;
 }
@@ -140,7 +140,7 @@
 }
 
 .stapi-card-title {
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -173,14 +173,14 @@
 }
 
 .stapi-kpi-val {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 700;
     word-break: break-word;
 }
 
 .stapi-btn {
     min-height: 40px;
-    padding: 8px 14px;
+    padding: 8px 13px;
     border-radius: 10px;
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
     background: rgba(255, 255, 255, 0.09);
@@ -200,10 +200,10 @@
     border-color: transparent;
 }
 
-.stapi-btn.danger {
-    background: rgba(235, 64, 64, 0.28);
-    border-color: rgba(255, 110, 110, 0.5);
-    color: #ffb0b0;
+.stapi-btn.success {
+    background: rgba(38, 194, 129, 0.28);
+    color: #79f7c3;
+    border-color: rgba(38, 194, 129, 0.45);
 }
 
 .stapi-btn.sm {
@@ -219,8 +219,30 @@
 
 .stapi-btn-row {
     display: flex;
-    gap: 8px;
+    gap: 7px;
     flex-wrap: wrap;
+}
+
+.stapi-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.stapi-chip {
+    padding: 5px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.06);
+    color: inherit;
+    font-size: 11px;
+    font-family: monospace;
+    cursor: pointer;
+}
+
+.stapi-chip:active {
+    background: var(--SmartThemeQuoteColor, #4f7cff);
+    color: #fff;
 }
 
 .stapi-badge {
@@ -305,9 +327,29 @@
     align-items: center;
 }
 
+.stapi-tl-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.stapi-tl-cell {
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 11px;
+    background: rgba(255, 255, 255, 0.05);
+    border-left: 3px solid rgba(255, 255, 255, 0.25);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.stapi-tl-cell.ok { border-left-color: #5ef2b5; background: rgba(38, 194, 129, 0.12); }
+.stapi-tl-cell.unk { border-left-color: #9aa3b8; }
+.stapi-tl-cell.bad { border-left-color: #ff8a8a; background: rgba(240, 71, 71, 0.14); }
+
 .stapi-input,
-.stapi-select,
-.stapi-textarea {
+.stapi-select {
     width: 100%;
     box-sizing: border-box;
     min-height: 38px;
@@ -317,13 +359,6 @@
     background: rgba(0, 0, 0, 0.35);
     color: inherit;
     font-size: 13px;
-    font-family: inherit;
-}
-
-.stapi-textarea {
-    min-height: 64px;
-    resize: vertical;
-    font-family: monospace;
 }
 
 .stapi-field {
@@ -353,7 +388,7 @@
     font-size: 11px;
     white-space: pre-wrap;
     word-break: break-word;
-    max-height: 220px;
+    max-height: 240px;
     overflow-y: auto;
 }
 
@@ -361,42 +396,4 @@
     font-size: 12px;
     opacity: 0.78;
     line-height: 1.45;
-}
-
-.stapi-timeline-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 5px;
-    font-size: 11px;
-}
-
-.stapi-tl-cell {
-    padding: 5px 7px;
-    border-radius: 7px;
-    background: rgba(255, 255, 255, 0.05);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
-
-.stapi-tl-cell.ok { border-left: 3px solid #44d99b; }
-.stapi-tl-cell.unk { border-left: 3px solid #8c96ab; }
-.stapi-tl-cell.bad { border-left: 3px solid #ff6b6b; }
-
-.stapi-live-log {
-    font-size: 12px;
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: rgba(79, 124, 255, 0.14);
-    border: 1px solid rgba(79, 124, 255, 0.35);
-}
-
-.stapi-chip {
-    padding: 4px 8px;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    background: rgba(255, 255, 255, 0.06);
-    color: inherit;
-    font-size: 11px;
-    cursor: pointer;
 }
