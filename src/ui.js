@@ -3,7 +3,6 @@ import {
     JUNK_MODEL_REGEX,
     MODEL_ADVISORY,
     SERVER_MATRIX_GROUPS,
-    WHITELIST_SYNC_MODELS,
     WATCHDOG_MODELS,
     CORE_247_MODELS,
     MORNING_MODELS,
@@ -43,6 +42,9 @@ import {
     buildDiscoveryRadar,
     runTargetOrQueue,
     runNativeProfileQuickTest,
+    computeRoleRecommendations,
+    computeProfileHygiene,
+    getProfileVerdict,
     getAuthenticityBadge,
     auditProfileStatic,
     upsertNeconyanProfile,
@@ -54,20 +56,43 @@ import { executeFallbackAction, hideFallbackBanner } from './guard.js';
 
 let activeTab = 'status';
 let statusSubTab = 'overview'; // 'overview' | 'top' | 'channels'
-let statPeriod = '24h';        // '3h' | '24h' | '72h' | 'all'
-let topSort = 'score';         // 'score' | 'calls' | 'tps' | 'price'
-let chipSource = 'radar';      // 'radar' | 'profiles' | 'active24h' | 'catalog'
+let statPeriod = '24h';
+let topSort = 'score';
+let topFamily = 'all';         // 'all' | 'claude' | 'gemini' | 'gpt' | 'deepseek' | 'other'
+let chipSource = 'radar';
 let chipChannelFilter = 'all';
 let chipAliveOnly = true;
 let catalogFilter = '';
 let hideJunkCatalog = true;
 let skipRecentInPresets = true;
 let probeFilter = 'all';
-let profileFilter = 'all';
+let profileFilter = 'all';     // 'all' | 'pinned' | 'use' | 'issues' | '24/7' | 'morning' | 'claude'
 
 function estimateQueueCost(models) {
     const snap = getSettings().lastCatalogSnapshot || {};
     return models.reduce((sum, m) => sum + (MODEL_ADVISORY[m]?.price ?? snap[m]?.price ?? 2), 0);
+}
+
+function getModelBrandGroup(model) {
+    const low = String(model || '').toLowerCase();
+    if (low.includes('claude')) return 'claude';
+    if (low.includes('gemini')) return 'gemini';
+    if (low.startsWith('gpt-') || /^o[134]/.test(low)) return 'gpt';
+    if (low.includes('deepseek')) return 'deepseek';
+    return 'other';
+}
+
+function isPinnedProfile(name) {
+    return (getSettings().pinnedProfiles || []).includes(name);
+}
+
+function togglePinProfile(name) {
+    const s = getSettings();
+    const list = Array.isArray(s.pinnedProfiles) ? [...s.pinnedProfiles] : [];
+    const idx = list.indexOf(name);
+    if (idx >= 0) list.splice(idx, 1); else list.push(name);
+    s.pinnedProfiles = list;
+    saveSettings();
 }
 
 function getFilteredChips() {
@@ -145,16 +170,17 @@ export function updateDrawerMini() {
 }
 
 function getModelLiveSummary(model, logs3h, logs24h, pools) {
-    const recent = getRecentTestInfo(model);
-    const l3 = logs3h?.[model] || null, l24 = logs24h?.[model] || null;
+    const adv = MODEL_ADVISORY[model];
     const hasProf = getProfilesForModel(model).length > 0;
+    if (adv?.tier === 'degraded') return { cls: 'err', sub: `⛔ #152 Брак${hasProf ? ' · 🔌' : ''}` };
     if (POOL85_MODELS.has(model) && (rt.runtimePoolDead.pool85 || pools?.pool85?.state === 'dead')) return { cls: 'err', sub: `$85 пул пуст (402)${hasProf ? ' · 🔌' : ''}` };
     if (POOL100_MODELS.has(model) && (rt.runtimePoolDead.pool100 || pools?.pool100?.state === 'dead')) return { cls: 'err', sub: `100M пул пуст${hasProf ? ' · 🔌' : ''}` };
+    const recent = getRecentTestInfo(model);
     if (recent && (Date.now() - recent.ts) < 2 * 3600 * 1000) {
         const cls = recent.authState === 'fake' || !recent.ok ? 'err' : (recent.authState === 'nuance' || recent.authState === 'suspect' ? 'warn' : 'ok');
         return { cls, sub: `${recent.ok ? '✓' : '✗'} ${recent.cutoff || (recent.ok ? 'OK' : 'Сбой')} (${recent.ageStr})${hasProf ? ' · 🔌' : ''}` };
     }
-    const st = l3 || l24;
+    const st = logs3h?.[model] || logs24h?.[model] || null;
     if (st) {
         const pct = st.stability_pct ?? 100;
         const cls = st.last_was_fail ? 'err' : (pct < 90 ? 'warn' : 'ok');
@@ -163,14 +189,39 @@ function getModelLiveSummary(model, logs3h, logs24h, pools) {
     return { cls: 'muted', sub: `Нет данных${hasProf ? ' · 🔌' : ''}` };
 }
 
-// ==================== RENDER: STATUS / TOP / CHANNELS ====================
+// ==================== RENDER: STATUS / ROLE PLAYBOOK / TOP / CHANNELS ====================
 
 function renderStatusTab() {
     const container = document.getElementById('stapi-status-content');
     if (!container) return;
     const rep = getLatestReport();
+    const roles = computeRoleRecommendations();
+    const { profile: activeProf } = getActiveConnectionInfo();
+
+    const rolesHtml = `
+        <div class="stapi-card">
+            <div class="stapi-card-title"><span>🧭 Что выбрать прямо сейчас (по ролям)</span><span class="stapi-note">1 тап</span></div>
+            <div class="stapi-list">${roles.map((r) => {
+                const isCur = r.profile && activeProf && r.profile.id === activeProf.id;
+                const actionBtn = r.profile
+                    ? `<button type="button" class="stapi-btn xs ${isCur ? 'success' : 'primary'}" data-stapi-select-prof="${escapeHtml(r.profile.name)}">${isCur ? '✓ Активен' : `▶ ${escapeHtml(r.profile.name)}`}</button>`
+                    : `<button type="button" class="stapi-btn xs success" data-stapi-create-prof-silent="${escapeHtml(r.winner)}">➕ Создать профиль</button>`;
+                return `
+                    <div class="stapi-role-card ${r.isAlive ? '' : 'warn'}">
+                        <div class="stapi-role-head">
+                            <span class="stapi-role-title">${escapeHtml(r.title)}</span>
+                            ${actionBtn}
+                        </div>
+                        <div class="stapi-row-meta">
+                            <span class="stapi-role-model">${escapeHtml(r.winner)}</span>
+                            <span>${escapeHtml(r.summaryLine)}</span>
+                        </div>
+                    </div>`;
+            }).join('')}</div>
+        </div>`;
+
     if (!rep?.status_snapshot) {
-        container.innerHTML = '<div class="stapi-card"><div class="stapi-note">Нажмите <b>«Обновить статус ($0.00)»</b> сверху (отчёт держится в памяти сессии, чтобы не раздувать <code>settings.json</code>).</div></div>';
+        container.innerHTML = `${rolesHtml}<div class="stapi-card"><div class="stapi-note">Нажмите <b>«Обновить статус ($0.00)»</b> сверху, чтобы подтянуть живые логи БД, пулы и каналы.</div></div>`;
         return;
     }
 
@@ -179,7 +230,7 @@ function renderStatusTab() {
     const subBar = `
         <div class="stapi-subtabs">
             <button type="button" class="stapi-subtab ${statusSubTab === 'overview' ? 'active' : ''}" data-stapi-stsub="overview">🗺️ Обзор</button>
-            <button type="button" class="stapi-subtab ${statusSubTab === 'top' ? 'active' : ''}" data-stapi-stsub="top">🏆 Топ моделей</button>
+            <button type="button" class="stapi-subtab ${statusSubTab === 'top' ? 'active' : ''}" data-stapi-stsub="top">🏆 Сравнить топ</button>
             <button type="button" class="stapi-subtab ${statusSubTab === 'channels' ? 'active' : ''}" data-stapi-stsub="channels">📡 Каналы</button>
         </div>`;
 
@@ -194,31 +245,42 @@ function renderStatusTab() {
             'all': { data: logs.all_by_model || {},      calls: logs.all_calls || 0,      lbl: `1000 логов (~${logs.span_hours || '?'}ч)` },
         };
         const curP = pMap[statPeriod] || pMap['24h'];
-        const rows = Object.entries(curP.data).map(([m, st]) => {
+        let rows = Object.entries(curP.data).map(([m, st]) => {
             const auth = getAuthenticityBadge(m);
-            const price = MODEL_ADVISORY[m]?.price ?? getSettings().lastCatalogSnapshot?.[m]?.price ?? 99;
+            const adv = MODEL_ADVISORY[m] || null;
+            const price = adv?.price ?? getSettings().lastCatalogSnapshot?.[m]?.price ?? 99;
             const stab = st.stability_pct ?? 0;
             const composite = stab + auth.bonus + Math.min(15, Math.log2(st.calls + 1) * 3.5) - (st.last_was_fail ? 18 : 0);
-            return { model: m, st, auth, price, stab, composite, hasProf: getProfilesForModel(m).length > 0 };
+            const profs = getProfilesForModel(m);
+            return { model: m, st, auth, adv, price, stab, composite, profile: profs[0] || null, brand: getModelBrandGroup(m) };
         });
 
+        if (topFamily !== 'all') rows = rows.filter((r) => r.brand === topFamily);
         if (topSort === 'calls') rows.sort((a, b) => b.st.calls - a.st.calls);
         else if (topSort === 'tps') rows.sort((a, b) => (b.st.avg_tps || 0) - (a.st.avg_tps || 0));
         else if (topSort === 'price') rows.sort((a, b) => a.price - b.price);
         else rows.sort((a, b) => b.composite - a.composite);
 
+        const famBtns = [['all', 'Все'], ['claude', 'Claude'], ['gemini', 'Gemini'], ['gpt', 'GPT'], ['deepseek', 'DeepSeek'], ['other', 'Другие']].map(([k, l]) =>
+            `<button type="button" class="stapi-subtab ${topFamily === k ? 'active' : ''}" data-stapi-topfam="${k}">${l}</button>`).join('');
         const sortBtns = [['score', '🏆 Надёжность'], ['calls', 'Вызовы'], ['tps', 'Скорость'], ['price', 'Цена']].map(([k, l]) =>
             `<button type="button" class="stapi-subtab ${topSort === k ? 'active' : ''}" data-stapi-topsort="${k}">${l}</button>`).join('');
 
         const cardsHtml = rows.length ? rows.map((r, idx) => {
             const stabCls = r.stab >= 92 && !r.st.last_was_fail ? 'ok' : (r.stab >= 70 ? 'warn' : 'err');
+            const profAction = r.profile
+                ? `<button type="button" class="stapi-btn xs primary" data-stapi-select-prof="${escapeHtml(r.profile.name)}">▶ Включить</button>`
+                : (r.adv?.tier !== 'blacklist' && r.adv?.tier !== 'degraded'
+                    ? `<button type="button" class="stapi-btn xs success" data-stapi-create-prof-silent="${escapeHtml(r.model)}">➕ Профиль</button>`
+                    : '');
             return `
                 <div class="stapi-row-card">
                     <div class="stapi-row-top">
-                        <span class="stapi-row-name">#${idx + 1} ${r.hasProf ? '🔌' : ''}${escapeHtml(r.model)}</span>
+                        <span class="stapi-row-name">#${idx + 1} ${r.profile ? '🔌' : ''}${escapeHtml(r.model)}</span>
                         <span class="stapi-badge ${stabCls}">${r.stab}% (${r.st.ok_calls}/${r.st.calls})</span>
                     </div>
                     <div class="stapi-bar"><div class="stapi-bar-fill ${stabCls}" style="width:${r.stab}%"></div></div>
+                    ${r.adv?.roleTag ? `<div class="stapi-note" style="opacity:.9;"><b>${escapeHtml(r.adv.roleTag)}</b></div>` : ''}
                     <div class="stapi-tags">
                         <span class="stapi-badge ${r.auth.cls}">${escapeHtml(r.auth.text)}</span>
                         <span class="stapi-badge muted">${r.price < 99 ? `$${r.price}` : '—'}</span>
@@ -229,14 +291,18 @@ function renderStatusTab() {
                         <span>FRT: <b>${formatFrt(r.st.avg_frt_ms)}</b></span>
                         <span><b>${r.st.avg_tps ?? '—'}</b> t/s</span>
                         <span>max ${formatTokK(r.st.max_in_tok)}</span>
-                        <button type="button" class="stapi-btn xs" style="margin-left:auto;" data-stapi-jump-model="${escapeHtml(r.model)}">🛂 E1</button>
+                        <div class="stapi-btn-row" style="margin-left:auto;">
+                            ${profAction}
+                            <button type="button" class="stapi-btn xs" data-stapi-jump-model="${escapeHtml(r.model)}">🛂 E1</button>
+                        </div>
                     </div>
                 </div>`;
-        }).join('') : '<div class="stapi-note">За этот период вызовов нет.</div>';
+        }).join('') : '<div class="stapi-note">По выбранному семейству за этот период вызовов нет.</div>';
 
         container.innerHTML = `${subBar}
             <div class="stapi-card">
-                <div class="stapi-card-title"><span>🏆 Топ · ${escapeHtml(curP.lbl)} (${curP.calls})</span><div class="stapi-btn-row">${periodBtns}</div></div>
+                <div class="stapi-card-title"><span>🏆 Сравнение · ${escapeHtml(curP.lbl)}</span><div class="stapi-btn-row">${periodBtns}</div></div>
+                <div class="stapi-subtabs">${famBtns}</div>
                 <div class="stapi-subtabs">${sortBtns}</div>
                 <div class="stapi-list">${cardsHtml}</div>
             </div>`;
@@ -285,9 +351,6 @@ function renderStatusTab() {
     if (pools.pool100?.state === 'dead') alerts.push('100M-пул выгорел');
     if (bal.hours_left_est && bal.hours_left_est <= 10) alerts.push(`Мало запаса ключа (~${bal.hours_left_est}ч!)`);
     if (failPct3h >= 15) alerts.push(`Сбои за 3ч: ${fails3h}/${calls3h} (${failPct3h}%)`);
-    const fbName = getSettings().guard?.fallbackProfile || '';
-    const fbProf = getAllProfiles().find((p) => p.name === fbName);
-    if (fbProf && MODEL_ADVISORY[fbProf.model]?.tier !== '24/7') alerts.push(`Резерв «${fbName}» не 24/7!`);
 
     const vCls = gw.status !== 200 ? 'err' : (alerts.length >= 2 ? 'err' : (alerts.length === 1 ? 'warn' : 'ok'));
     const vTitle = vCls === 'ok' ? '🟢 Сервер работает стабильно' : (vCls === 'warn' ? '🟡 Сервер жив, есть предупреждения' : '🔴 Внимание: сбои на пулах / ключе');
@@ -305,7 +368,7 @@ function renderStatusTab() {
     }).join('');
 
     const liveHtml = Array.isArray(logs.live_10) && logs.live_10.length
-        ? `<div class="stapi-card"><div class="stapi-card-title"><span>⚡ Живой пульс (10 последних запросов)</span></div><div class="stapi-list">${logs.live_10.map((e) => `<div class="stapi-live-row ${e.is_err ? 'err' : ''}"><div class="stapi-live-left"><span style="opacity:.65;">${escapeHtml(new Date(e.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span><span class="stapi-live-model">${escapeHtml(e.model)}</span></div><div class="stapi-tags" style="flex-shrink:0;"><span style="opacity:.7;">Ch#${e.channel}</span><span style="opacity:.75;">${formatTokK(e.in_tok)}→${e.out_tok}</span><span class="stapi-badge ${e.is_err ? 'err' : 'ok'}">${escapeHtml(e.err_hint)}</span></div></div>`).join('')}</div></div>` : '';
+        ? `<div class="stapi-card"><details><summary class="stapi-card-title" style="cursor:pointer;"><span>⚡ Живой пульс (10 последних запросов ключа)</span></summary><div class="stapi-list" style="margin-top:8px;">${logs.live_10.map((e) => `<div class="stapi-live-row ${e.is_err ? 'err' : ''}"><div class="stapi-live-left"><span style="opacity:.65;">${escapeHtml(new Date(e.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span><span class="stapi-live-model">${escapeHtml(e.model)}</span></div><div class="stapi-tags" style="flex-shrink:0;"><span style="opacity:.7;">Ch#${e.channel}</span><span style="opacity:.75;">${formatTokK(e.in_tok)}→${e.out_tok}</span><span class="stapi-badge ${e.is_err ? 'err' : 'ok'}">${escapeHtml(e.err_hint)}</span></div></div>`).join('')}</div></details></div>` : '';
 
     let diffHtml = '<span class="stapi-badge muted">Базовый срез каталога</span>';
     if (!diff.first_snapshot) {
@@ -316,6 +379,7 @@ function renderStatusTab() {
 
     container.innerHTML = `${subBar}
         <div class="stapi-verdict-bar ${vCls}"><b>${vTitle}</b><span>${escapeHtml(vBody)}</span></div>
+        ${rolesHtml}
         <div class="stapi-card">
             <div class="stapi-card-title"><span>Баланс, каталог и пулы</span><span class="stapi-note">Срез: ${escapeHtml(updatedStr)}</span></div>
             <div class="stapi-grid-2">
@@ -407,16 +471,10 @@ function renderForensicsTab() {
 
     document.querySelectorAll('#stapi-sentinel-modal [data-stapi-chipsrc]').forEach((b) => b.classList.toggle('active', b.dataset.stapiChipsrc === chipSource));
 
-    // Dynamically rebuild Channel dropdown from real DB logs (includes Ch#150, Ch#155, Ch#156, etc.!)
     const chSel = document.getElementById('stapi-sel-chipch');
     if (chSel) {
         const dynList = getDynamicChannelList();
-        const opts = [
-            '<option value="all">Все каналы</option>',
-            ...dynList.map((c) => `<option value="${c.channel}">${escapeHtml(c.label)}</option>`),
-            '<option value="none">⚪ Без канала (новые)</option>',
-        ];
-        chSel.innerHTML = opts.join('');
+        chSel.innerHTML = ['<option value="all">Все каналы</option>', ...dynList.map((c) => `<option value="${c.channel}">${escapeHtml(c.label)}</option>`), '<option value="none">⚪ Без канала (новые)</option>'].join('');
         chSel.value = [...chSel.options].some((o) => o.value === chipChannelFilter) ? chipChannelFilter : 'all';
     }
 
@@ -428,9 +486,7 @@ function renderForensicsTab() {
     setDisp('stapi-cat-search-wrap', chipSource === 'catalog' ? 'flex' : 'none');
 
     const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = v; };
-    setChk('stapi-chk-aliveonly', chipAliveOnly);
-    setChk('stapi-chk-hidejunk', hideJunkCatalog);
-    setChk('stapi-chk-skiprecent', skipRecentInPresets);
+    setChk('stapi-chk-aliveonly', chipAliveOnly); setChk('stapi-chk-hidejunk', hideJunkCatalog); setChk('stapi-chk-skiprecent', skipRecentInPresets);
 
     const radarWrap = document.getElementById('stapi-radar-wrap');
     const chipsWrap = document.getElementById('stapi-quick-chips');
@@ -443,33 +499,20 @@ function renderForensicsTab() {
             <div class="stapi-btn-row"><button type="button" class="stapi-btn sm primary" id="stapi-btn-radar-top5">+ Топ-5 в очередь</button></div>
             <div class="stapi-list">${cands.map((c) => {
                 const inQ = rt.probeQueue.includes(c.model);
-                return `
-                    <div class="stapi-radar-item">
-                        <div class="stapi-row-top">
-                            <span class="stapi-row-name">${c.hasProfile ? '🔌' : ''}${escapeHtml(c.model)}</span>
-                            <button type="button" class="stapi-btn xs ${inQ ? 'danger' : 'primary'}" data-stapi-pick="${escapeHtml(c.model)}">${inQ ? '✓ В очереди' : '+ В очередь'}</button>
-                        </div>
-                        <div class="stapi-tags">
-                            ${c.reasons.map((r) => `<span class="stapi-badge muted">${escapeHtml(r)}</span>`).join('')}
-                            <span class="stapi-badge ${c.estPrice === 0 ? 'ok' : 'muted'}">~$${c.estPrice}</span>
-                            ${c.ch ? `<span class="stapi-badge muted">Ch#${c.ch}</span>` : ''}
-                        </div>
-                    </div>`;
+                return `<div class="stapi-radar-item"><div class="stapi-row-top"><span class="stapi-row-name">${c.hasProfile ? '🔌' : ''}${escapeHtml(c.model)}</span><button type="button" class="stapi-btn xs ${inQ ? 'danger' : 'primary'}" data-stapi-pick="${escapeHtml(c.model)}">${inQ ? '✓ В очереди' : '+ В очередь'}</button></div><div class="stapi-tags">${c.reasons.map((r) => `<span class="stapi-badge muted">${escapeHtml(r)}</span>`).join('')}<span class="stapi-badge ${c.estPrice === 0 ? 'ok' : 'muted'}">~$${c.estPrice}</span>${c.ch ? `<span class="stapi-badge muted">Ch#${c.ch}</span>` : ''}</div></div>`;
             }).join('')}</div>`
-            : '<div class="stapi-note">Все интересные модели недавно проверены! Нажмите «Обновить статус ($0.00)» или перейдите в «Каталог».</div>';
+            : '<div class="stapi-note">Все интересные модели недавно проверены!</div>';
     } else if (chipsWrap) {
         const models = getFilteredChips();
         if (chipCountEl) chipCountEl.textContent = `Показано: ${models.length}`;
         chipsWrap.innerHTML = models.length
             ? models.map((m) => {
-                const qIdx = rt.probeQueue.indexOf(m);
-                const rec = getRecentTestInfo(m);
-                const hasP = getProfilesForModel(m).length > 0;
+                const qIdx = rt.probeQueue.indexOf(m), rec = getRecentTestInfo(m), hasP = getProfilesForModel(m).length > 0;
                 const testedCls = rec ? (rec.ok ? 'tested-ok' : 'tested-err') : '';
                 const recTag = rec ? `<span class="stapi-chip-tag ${rec.ok ? 'ok' : 'err'}">${rec.ok ? '✓' : '✗'}${rec.ageStr}</span>` : '';
                 return `<button type="button" class="stapi-chip ${qIdx >= 0 ? 'queued' : ''} ${testedCls}" data-stapi-pick="${escapeHtml(m)}">${qIdx >= 0 ? `<span>#${qIdx + 1}</span>` : ''}${hasP ? '🔌' : ''}${escapeHtml(m)}${recTag}</button>`;
             }).join('')
-            : '<span class="stapi-note">Нет моделей по выбранным фильтрам (снимите «Только живые» или обновите «Статус $0»).</span>';
+            : '<span class="stapi-note">Нет моделей по выбранным фильтрам.</span>';
     }
 
     const qBox = document.getElementById('stapi-queue-box');
@@ -537,9 +580,9 @@ function renderGuardTab() {
     if (fbWarnEl) {
         const fbProf = profiles.find((p) => p.name === g.fallbackProfile);
         const fbTier = fbProf ? MODEL_ADVISORY[fbProf.model]?.tier : null;
-        if (fbProf && fbTier && fbTier !== '24/7') {
+        if (fbProf && fbTier && !['24/7', 'claude'].includes(fbTier)) {
             fbWarnEl.style.display = 'block';
-            fbWarnEl.innerHTML = `🚨 <b>Опасный резерв!</b> «${escapeHtml(fbProf.name)}» использует <code>${escapeHtml(fbProf.model)}</code> (не 24/7!). Выберите <b>Normal</b> (neon) или <b>24x7 GPT-6 Luna</b>.`;
+            fbWarnEl.innerHTML = `🚨 <b>Опасный резерв!</b> «${escapeHtml(fbProf.name)}» использует <code>${escapeHtml(fbProf.model)}</code> (не 24/7!). Выберите <b>Normal</b> или <b>Opus 5.5</b>.`;
         } else fbWarnEl.style.display = 'none';
     }
     const activeEl = document.getElementById('stapi-g-active-info');
@@ -568,58 +611,92 @@ function renderProfilesTab() {
 
     const stapiProfiles = profiles.filter((p) => String(p?.['api-url'] || '').includes('stapi') || p?.api === 'custom');
     const baseList = stapiProfiles.length ? stapiProfiles : profiles;
+    const hygiene = computeProfileHygiene();
+    const dupModelSet = new Set(hygiene.duplicates.map((d) => d.model));
+
+    // Hygiene summary banner: Missing Gems + Duplicates + Broken/Degraded
+    let hygieneHtml = '';
+    if (hygiene.missingGems.length) {
+        hygieneHtml += `
+            <div class="stapi-hygiene-box ok">
+                <b>✨ Забыли создать профиль под живые модели (${hygiene.missingGems.length}):</b>
+                ${hygiene.missingGems.map((g) => `
+                    <div class="stapi-hygiene-row">
+                        <span><code>${escapeHtml(g.model)}</code> <span style="opacity:.8;">(${escapeHtml(g.adv.roleTag || `$${g.adv.price}`)})</span></span>
+                        <button type="button" class="stapi-btn xs success" data-stapi-create-prof-silent="${escapeHtml(g.model)}">➕ Создать</button>
+                    </div>`).join('')}
+            </div>`;
+    }
+    if (hygiene.duplicates.length || hygiene.badProfiles.length) {
+        const dupLines = hygiene.duplicates.map((d) => `<div>🔁 <b>Дубль</b> <code>${escapeHtml(d.model)}</code>: ${d.names.map((n) => `«${escapeHtml(n)}»`).join(' и ')}</div>`).join('');
+        const badLines = hygiene.badProfiles.map((b) => `<div>⛔ <b>Не использовать</b> «${escapeHtml(b.profile.name)}»: ${escapeHtml(b.verdict.reason)}</div>`).join('');
+        hygieneHtml += `<div class="stapi-hygiene-box"><b>🧹 Ревизия подключений:</b>${dupLines}${badLines}</div>`;
+    }
 
     const filtered = baseList.filter((p) => {
         const audit = auditProfileStatic(p);
+        const verd = getProfileVerdict(p);
         const tier = audit.adv?.tier || '';
-        if (profileFilter === 'live') return isModelAliveNow(p.model);
+        if (profileFilter === 'pinned') return isPinnedProfile(p.name);
+        if (profileFilter === 'use') return verd.cls === 'ok';
+        if (profileFilter === 'issues') return verd.cls !== 'ok' || dupModelSet.has(p.model);
         if (profileFilter === '24/7') return tier === '24/7';
         if (profileFilter === 'morning') return tier === 'pool85' || tier === 'pool100';
-        if (profileFilter === 'claude') return tier === 'claude';
-        if (profileFilter === 'issues') return audit.hasIssue || !isModelAliveNow(p.model);
+        if (profileFilter === 'claude') return tier === 'claude' || tier === 'degraded';
         return true;
     });
 
-    const brokenCount = baseList.filter((p) => auditProfileStatic(p).needsFix).length;
-    const existingModels = new Set(baseList.map((p) => String(p?.model || '').trim()));
-    const missingWhiteCount = WHITELIST_SYNC_MODELS.filter((m) => !existingModels.has(m)).length;
+    // Sort: Pinned -> Active -> USE -> WARN -> ERR
+    const rank = { ok: 0, warn: 1, err: 2 };
+    filtered.sort((a, b) => {
+        const pa = isPinnedProfile(a.name) ? 0 : 1, pb = isPinnedProfile(b.name) ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        const va = rank[getProfileVerdict(a).cls] ?? 1, vb = rank[getProfileVerdict(b).cls] ?? 1;
+        return va - vb;
+    });
 
-    const filterBar = ['all:Все', 'live:🟢 Живые', '24/7:24/7', 'morning:Утро', 'claude:Claude', 'issues:⚠️ Проблемы']
+    const brokenCount = baseList.filter((p) => auditProfileStatic(p).needsFix).length;
+    const filterBar = ['all:Все', 'pinned:⭐ Основные', 'use:🟢 Рабочие', 'issues:🧹 Ревизия', '24/7:24/7', 'claude:Claude', 'morning:Утро']
         .map((x) => { const [k, lbl] = x.split(':'); return `<button type="button" class="stapi-subtab ${profileFilter === k ? 'active' : ''}" data-stapi-proffilter="${k}">${lbl}</button>`; }).join('');
 
     const itemsHtml = filtered.length ? filtered.map((p) => {
         const { adv, badges, needsFix } = auditProfileStatic(p);
-        const isSel = p.id === selectedId, isFb = p.name === fbName;
+        const verd = getProfileVerdict(p);
+        const isSel = p.id === selectedId, isFb = p.name === fbName, isPin = isPinnedProfile(p.name), isDup = dupModelSet.has(p.model);
         const live = getModelLiveSummary(p.model, l3, l24, pools);
         const auth = getAuthenticityBadge(p.model);
         return `
-            <div class="stapi-prof-item ${isSel ? 'active-prof' : ''}">
+            <div class="stapi-prof-item ${isSel ? 'active-prof' : ''} ${verd.cls === 'err' ? 'bad-prof' : ''}">
                 <div class="stapi-prof-head">
-                    <span class="stapi-prof-name">${isSel ? '★ ' : ''}${escapeHtml(p.name || 'Без имени')}${isFb ? ' <span class="stapi-badge ok">🛡️ Резерв</span>' : ''}</span>
-                    <span class="stapi-badge ${live.cls}">${escapeHtml(live.sub.replace(' · 🔌', ''))}</span>
+                    <span class="stapi-prof-name">${isPin ? '⭐ ' : ''}${isSel ? '▶ ' : ''}${escapeHtml(p.name || 'Без имени')}${isFb ? ' <span class="stapi-badge ok">🛡️ Резерв</span>' : ''}</span>
+                    <span class="stapi-badge ${verd.cls}">${escapeHtml(verd.label)}</span>
                 </div>
-                <div class="stapi-prof-model">${escapeHtml(p.model || '—')} · ${escapeHtml(p.preset || 'без пресета')}</div>
+                <div class="stapi-prof-model">${escapeHtml(p.model || '—')} · ${escapeHtml(adv?.roleTag || p.preset || '—')}</div>
                 <div class="stapi-tags">
+                    <span class="stapi-badge ${live.cls}">${escapeHtml(live.sub.replace(' · 🔌', ''))}</span>
                     <span class="stapi-badge ${auth.cls}">${escapeHtml(auth.text)}</span>
+                    ${isDup ? '<span class="stapi-badge warn">🔁 Дубль модели</span>' : ''}
                     ${badges.map((b) => `<span class="stapi-badge ${b.cls}">${escapeHtml(b.text)}</span>`).join('')}
                 </div>
-                ${adv?.note ? `<div class="stapi-note">${escapeHtml(adv.note)}</div>` : ''}
+                <div class="stapi-note">${escapeHtml(verd.reason)}</div>
                 <div class="stapi-btn-row">
-                    <button type="button" class="stapi-btn sm ${isSel ? 'success' : 'primary'}" data-stapi-select-prof="${escapeHtml(p.name || '')}">${isSel ? '✓ Активен' : 'Выбрать'}</button>
-                    ${needsFix ? `<button type="button" class="stapi-btn sm warn" data-stapi-fix-prof="${escapeHtml(p.id)}">🔧 Починить</button>` : ''}
-                    <button type="button" class="stapi-btn sm" data-stapi-set-fb="${escapeHtml(p.name || '')}">🛡️ В резерв</button>
-                    <button type="button" class="stapi-btn sm" data-stapi-jump-model="${escapeHtml(p.model || '')}">🛂 E1</button>
-                    <button type="button" class="stapi-btn sm" data-stapi-test-prof="${escapeHtml(p.id)}" ${rt.isBusy ? 'disabled' : ''}>⚡ Тест</button>
-                    <button type="button" class="stapi-btn sm" data-stapi-copy-prof="${escapeHtml(p.id)}">📋</button>
+                    <button type="button" class="stapi-btn xs ${isSel ? 'success' : 'primary'}" data-stapi-select-prof="${escapeHtml(p.name || '')}">${isSel ? '✓ Активен' : 'Выбрать'}</button>
+                    <button type="button" class="stapi-btn xs ${isPin ? 'warn' : ''}" data-stapi-pin-prof="${escapeHtml(p.name || '')}" title="В основные">${isPin ? '★' : '☆'}</button>
+                    ${needsFix ? `<button type="button" class="stapi-btn xs warn" data-stapi-fix-prof="${escapeHtml(p.id)}">🔧 Починить</button>` : ''}
+                    <button type="button" class="stapi-btn xs" data-stapi-set-fb="${escapeHtml(p.name || '')}">🛡️ Резерв</button>
+                    <button type="button" class="stapi-btn xs" data-stapi-jump-model="${escapeHtml(p.model || '')}">🛂 E1</button>
+                    <button type="button" class="stapi-btn xs" data-stapi-test-prof="${escapeHtml(p.id)}" ${rt.isBusy ? 'disabled' : ''}>⚡ Тест</button>
+                    <button type="button" class="stapi-btn xs" data-stapi-copy-prof="${escapeHtml(p.id)}">📋</button>
                 </div>
             </div>`;
-    }).join('') : '<div class="stapi-note">По выбранному фильтру профилей нет.</div>';
+    }).join('') : '<div class="stapi-note">По этому фильтру профилей нет (отметьте любимые звёздочкой ☆, чтобы видеть их в «⭐ Основные»).</div>';
 
     container.innerHTML = `
+        ${hygieneHtml}
         <div class="stapi-card">
-            <div class="stapi-card-title"><span>Управление подключениями (${baseList.length})</span></div>
+            <div class="stapi-card-title"><span>Подключения (${baseList.length})</span></div>
             <div class="stapi-btn-row">
-                <button type="button" class="stapi-btn sm success" id="stapi-btn-sync-white" ${missingWhiteCount === 0 ? 'disabled' : ''}>✨ Досоздать белые (${missingWhiteCount})</button>
+                <button type="button" class="stapi-btn sm success" id="stapi-btn-sync-white" ${hygiene.missingGems.length === 0 ? 'disabled' : ''}>✨ Досоздать забытые (${hygiene.missingGems.length})</button>
                 <button type="button" class="stapi-btn sm warn" id="stapi-btn-fix-all" ${brokenCount === 0 ? 'disabled' : ''}>🔧 Починить все (${brokenCount})</button>
             </div>
             <div class="stapi-subtabs">${filterBar}</div>
@@ -657,9 +734,7 @@ export function openModal(tabName = 'status') {
     switchTab(tabName);
 }
 
-export function closeModal() {
-    document.getElementById('stapi-sentinel-modal')?.classList.remove('open');
-}
+export function closeModal() { document.getElementById('stapi-sentinel-modal')?.classList.remove('open'); }
 
 function syncBusyDom(busy, label = '') {
     document.querySelectorAll('#stapi-sentinel-modal [data-stapi-run], #stapi-btn-refresh').forEach((b) => { b.disabled = busy; });
@@ -669,20 +744,14 @@ function syncBusyDom(busy, label = '') {
 
 export async function handleRefreshStatus() {
     if (rt.isBusy) return;
-    rt.isBusy = true;
-    syncBusyDom(true, 'Снимаю срез...');
+    rt.isBusy = true; syncBusyDom(true, 'Снимаю срез...');
     const btn = document.getElementById('stapi-btn-refresh');
     if (btn) btn.textContent = '⏳ Обновляю...';
     try {
         await runStatusSnapshot();
-        toast('Статус, топ моделей, каналы и радар обновлены ($0.00)', 'success');
-    } catch (err) {
-        toast(`Ошибка статуса: ${err?.message || err}`, 'error');
-    } finally {
-        rt.isBusy = false;
-        syncBusyDom(false);
-        if (btn) btn.textContent = '🔄 Обновить статус ($0.00)';
-    }
+        toast('Рекомендации по ролям, топ, каналы и радар обновлены ($0.00)', 'success');
+    } catch (err) { toast(`Ошибка статуса: ${err?.message || err}`, 'error'); }
+    finally { rt.isBusy = false; syncBusyDom(false); if (btn) btn.textContent = '🔄 Обновить статус ($0.00)'; }
 }
 
 function applyFabVisibilityAndPos() {
@@ -691,12 +760,10 @@ function applyFabVisibilityAndPos() {
     const s = getSettings();
     fab.classList.toggle('hidden', s.showFab === false);
     if (s.fabPos && typeof s.fabPos.left === 'number' && typeof s.fabPos.top === 'number') {
-        const maxL = Math.max(8, window.innerWidth - 50);
-        const maxT = Math.max(56, window.innerHeight - 90);
+        const maxL = Math.max(8, window.innerWidth - 50), maxT = Math.max(56, window.innerHeight - 90);
         fab.style.left = `${Math.min(maxL, Math.max(6, s.fabPos.left))}px`;
         fab.style.top = `${Math.min(maxT, Math.max(48, s.fabPos.top))}px`;
-        fab.style.right = 'auto';
-        fab.style.bottom = 'auto';
+        fab.style.right = 'auto'; fab.style.bottom = 'auto';
     }
 }
 
@@ -751,8 +818,7 @@ function mountFabAndMagicWand() {
 export function mountUI() {
     mountFabAndMagicWand();
 
-    // Wire pub/sub updates so non-UI modules never need to import ui.js
-    onStateEvent('status-updated', () => { updateFabDot(); updateDrawerMini(); if (activeTab === 'status') renderStatusTab(); if (activeTab === 'forensics') renderForensicsTab(); });
+    onStateEvent('status-updated', () => { updateFabDot(); updateDrawerMini(); if (activeTab === 'status') renderStatusTab(); if (activeTab === 'forensics') renderForensicsTab(); if (activeTab === 'profiles') renderProfilesTab(); });
     onStateEvent('guard-updated', () => { updateFabDot(); if (activeTab === 'guard') renderGuardTab(); });
     onStateEvent('probes-updated', () => { updateFabDot(); updateDrawerMini(); if (activeTab === 'forensics') renderForensicsTab(); });
     onStateEvent('busy-updated', ({ busy, label }) => { syncBusyDom(busy, label); });
@@ -806,7 +872,7 @@ export function mountUI() {
             <div class="stapi-header">
                 <div class="stapi-title-wrap">
                     <div class="stapi-title">🛡️ ST-API Sentinel</div>
-                    <div class="stapi-subtitle">v${VERSION} · Модульный аудит · Радар · Защита</div>
+                    <div class="stapi-subtitle">v${VERSION} · Роли · Ревизор профилей · Радар</div>
                 </div>
                 <button type="button" class="stapi-close-btn" id="stapi-modal-close" aria-label="Закрыть">✕</button>
             </div>
@@ -829,8 +895,8 @@ export function mountUI() {
                             <span>Радар, каналы и очередь</span>
                             <div class="stapi-btn-row">
                                 <span class="stapi-badge muted" id="stapi-forensics-budget">$0 / $25</span>
-                                <button type="button" class="stapi-btn xs" id="stapi-btn-bump-budget" title="Увеличить лимит сессии на $25">+$25</button>
-                                <button type="button" class="stapi-btn xs" id="stapi-btn-reset-spent" title="Обнулить счётчик трат сессии">↺ $0</button>
+                                <button type="button" class="stapi-btn xs" id="stapi-btn-bump-budget">+$25</button>
+                                <button type="button" class="stapi-btn xs" id="stapi-btn-reset-spent">↺ $0</button>
                             </div>
                         </div>
                         <div class="stapi-input-row">
@@ -904,7 +970,7 @@ export function mountUI() {
                             <div class="stapi-field"><label for="stapi-g-pool">🔥 Сгоревший пул</label><select id="stapi-g-pool" class="stapi-select"><option value="warn">Предупреждать</option><option value="abort">Блокировать</option><option value="off">Выкл</option></select></div>
                         </div>
                         <label class="stapi-check-row"><input id="stapi-g-fake200" type="checkbox" /><span>🚑 Ловить фейк-200 / пустые ответы</span></label>
-                        <div class="stapi-field"><label for="stapi-g-fallback">Резервный профиль (строго 24/7!)</label><select id="stapi-g-fallback" class="stapi-select"></select></div>
+                        <div class="stapi-field"><label for="stapi-g-fallback">Резервный профиль (24/7 или Opus 5.5)</label><select id="stapi-g-fallback" class="stapi-select"></select></div>
                         <label class="stapi-check-row"><input id="stapi-g-autofb" type="checkbox" /><span>⚡ Авто-Fallback без подтверждения (макс. 1 повтор)</span></label>
                         <div class="stapi-btn-row">
                             <button type="button" class="stapi-btn primary sm" id="stapi-btn-save-guard">💾 Сохранить защиту</button>
@@ -947,17 +1013,16 @@ export function mountUI() {
             </div>`;
         document.body.appendChild(modal);
 
-        // Bindings
         document.getElementById('stapi-modal-close')?.addEventListener('click', closeModal);
         document.getElementById('stapi-btn-refresh')?.addEventListener('click', handleRefreshStatus);
         document.getElementById('stapi-btn-stop-queue')?.addEventListener('click', () => { rt.queueStopRequested = true; toast('Останавливаю после текущей модели...', 'info'); });
         document.getElementById('stapi-btn-collapse-all')?.addEventListener('click', () => { rt.expandedProbeIds.clear(); renderForensicsTab(); });
         document.getElementById('stapi-btn-bump-budget')?.addEventListener('click', () => {
             const s = getSettings(); s.maxBudgetUsd = (Number(s.maxBudgetUsd) || 25) + 25; saveSettings();
-            renderForensicsTab(); toast(`Лимит сессии увеличен до $${s.maxBudgetUsd}`, 'success');
+            renderForensicsTab(); toast(`Лимит сессии: $${s.maxBudgetUsd}`, 'success');
         });
         document.getElementById('stapi-btn-reset-spent')?.addEventListener('click', () => {
-            rt.sessionSpentUsd = 0; renderForensicsTab(); updateDrawerMini(); toast('Счётчик трат сессии обнулён ($0)', 'info');
+            rt.sessionSpentUsd = 0; renderForensicsTab(); updateDrawerMini(); toast('Счётчик трат обнулён ($0)', 'info');
         });
         document.getElementById('stapi-btn-add-queue')?.addEventListener('click', () => {
             const inp = document.getElementById('stapi-inp-model');
@@ -990,6 +1055,9 @@ export function mountUI() {
             const sortBtn = ev.target.closest('[data-stapi-topsort]');
             if (sortBtn) { topSort = sortBtn.dataset.stapiTopsort; renderStatusTab(); return; }
 
+            const famBtn = ev.target.closest('[data-stapi-topfam]');
+            if (famBtn) { topFamily = famBtn.dataset.stapiTopfam; renderStatusTab(); return; }
+
             const srcBtn = ev.target.closest('[data-stapi-chipsrc]');
             if (srcBtn) { chipSource = srcBtn.dataset.stapiChipsrc; renderForensicsTab(); return; }
 
@@ -998,6 +1066,13 @@ export function mountUI() {
 
             const prfFlt = ev.target.closest('[data-stapi-proffilter]');
             if (prfFlt) { profileFilter = prfFlt.dataset.stapiProffilter; renderProfilesTab(); return; }
+
+            const pinBtn = ev.target.closest('[data-stapi-pin-prof]');
+            if (pinBtn) {
+                togglePinProfile(pinBtn.dataset.stapiPinProf);
+                renderProfilesTab();
+                return;
+            }
 
             if (ev.target.closest('#stapi-btn-radar-top5')) {
                 const top5 = buildDiscoveryRadar().slice(0, 5);
@@ -1058,6 +1133,20 @@ export function mountUI() {
             const runBtn = ev.target.closest('[data-stapi-run]');
             if (runBtn) { await runTargetOrQueue(runBtn.dataset.stapiRun); return; }
 
+            const createSilentBtn = ev.target.closest('[data-stapi-create-prof-silent]');
+            if (createSilentBtn) {
+                const m = createSilentBtn.dataset.stapiCreateProfSilent;
+                try {
+                    const res = await upsertNeconyanProfile(m, MODEL_ADVISORY[m]?.profName || `STAPI ${m}`, true);
+                    if (res) {
+                        toast(`Создан профиль: ${res.name}`, 'success');
+                        if (activeTab === 'status') renderStatusTab();
+                        if (activeTab === 'profiles') renderProfilesTab();
+                    }
+                } catch (err) { toast(`Ошибка: ${err?.message || err}`, 'error'); }
+                return;
+            }
+
             const createBtn = ev.target.closest('[data-stapi-create-prof]');
             if (createBtn) {
                 try { const res = await upsertNeconyanProfile(createBtn.dataset.stapiCreateProf); if (res) { toast(`${res.updated ? 'Обновлён' : 'Создан'}: ${res.name}`, 'success'); renderForensicsTab(); } }
@@ -1082,7 +1171,7 @@ export function mountUI() {
             if (setFbBtn) {
                 const name = setFbBtn.dataset.stapiSetFb;
                 const prof = getAllProfiles().find((p) => p.name === name);
-                if (prof && MODEL_ADVISORY[prof.model]?.tier && MODEL_ADVISORY[prof.model].tier !== '24/7') {
+                if (prof && MODEL_ADVISORY[prof.model]?.tier && !['24/7', 'claude'].includes(MODEL_ADVISORY[prof.model].tier)) {
                     if (!window.confirm(`«${name}» (${prof.model}) — НЕ 24/7 модель. Всё равно поставить в резерв?`)) return;
                 }
                 const s = getSettings(); s.guard.fallbackProfile = name; saveSettings();
@@ -1104,6 +1193,7 @@ export function mountUI() {
                 if (name && ctx?.executeSlashCommandsWithOptions) {
                     await ctx.executeSlashCommandsWithOptions(`/profile ${name}`);
                     toast(`Выбран профиль: ${name}`, 'success');
+                    if (activeTab === 'status') renderStatusTab();
                     if (activeTab === 'profiles') renderProfilesTab();
                     if (activeTab === 'forensics') renderForensicsTab();
                 }
@@ -1151,19 +1241,16 @@ export function mountUI() {
         });
 
         document.getElementById('stapi-btn-clear-key')?.addEventListener('click', () => { setApiKey('', false); renderSettingsTab(); toast('Ключ очищен', 'info'); });
-
-        // Split clear buttons: session probes/$ vs 7-day authenticity cache
         document.getElementById('stapi-btn-clear-session')?.addEventListener('click', () => {
             rt.sessionProbes = []; rt.sessionSpentUsd = 0; rt.expandedProbeIds.clear();
             const s = getSettings(); s.lastProbeResult = null; saveSettings();
-            renderForensicsTab(); updateDrawerMini(); toast('Лента проб и счётчик $ очищены (7-дн. метки сохранены)', 'info');
+            renderForensicsTab(); updateDrawerMini(); toast('Лента проб и счётчик $ очищены', 'info');
         });
         document.getElementById('stapi-btn-clear-marks')?.addEventListener('click', () => {
             if (!window.confirm('Сбросить 7-дневный кэш подлинности всех моделей?')) return;
             const s = getSettings(); s.testedModels = {}; saveSettings();
-            renderForensicsTab(); renderStatusTab(); toast('7-дневный кэш меток сброшен', 'info');
+            renderForensicsTab(); renderStatusTab(); toast('7-дневный кэш сброшен', 'info');
         });
-
         document.getElementById('stapi-btn-copy-json')?.addEventListener('click', async () => {
             const ok = await copyTextSafely(JSON.stringify(buildExportPayload(), null, 2));
             toast(ok ? 'Очищенный JSON скопирован!' : 'Используйте «Скачать JSON»', ok ? 'success' : 'warning');
